@@ -71,9 +71,9 @@ public sealed partial class MainViewModel : ObservableObject
         OpenLinkCommand = new RelayCommand(p => { if (p is string url && url.Length > 0) OpenUrl(url); });
 
         NewHostlistCommand = new RelayCommand(_ => NewHostlist());
-        DeleteHostlistCommand = new RelayCommand(_ => DeleteHostlist(), _ => SelectedHostlist is not null);
-        SaveHostlistCommand = new RelayCommand(_ => SaveHostlist(), _ => SelectedHostlist is not null);
-        AddDomainCommand = new RelayCommand(_ => AddDomain(), _ => SelectedHostlist is not null);
+        DeleteHostlistCommand = new RelayCommand(_ => DeleteHostlist(), _ => SelectedHostlist is not null && !IsEditingHmsList);
+        SaveHostlistCommand = new RelayCommand(_ => SaveHostlist(), _ => SelectedHostlist is not null || IsEditingHmsList);
+        AddDomainCommand = new RelayCommand(_ => AddDomain(), _ => SelectedHostlist is not null || IsEditingHmsList);
 
         ApplyStrategyCommand = new RelayCommand(async _ => await ApplyStrategyAsync(),
                                                 _ => IsStrategyChangePending && !IsUpdating);

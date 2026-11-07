@@ -66,6 +66,11 @@ internal static class ExitDirectory
         return best.Values.OrderByDescending(c => c.Bandwidth).Take(Math.Max(take, 0)).ToList();
     }
 
+    /// <summary>True when <paramref name="address"/> is a stable exit in <paramref name="country"/> by the
+    /// cached consensus — the test an address must pass before the chain pins it by itself.</summary>
+    internal static bool IsStableExitIn(string country, string address) =>
+        address.Length > 0 && Rank(country, int.MaxValue).Any(c => c.Address == address);
+
     /// <summary>Every running exit in the cached consensus.
     ///
     /// <para>The format is Tor's own: an <c>r</c> line opens a relay and carries its address, <c>s</c>

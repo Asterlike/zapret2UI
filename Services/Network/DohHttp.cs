@@ -27,9 +27,11 @@ internal static class DohHttp
 {
     private static readonly DohResolver Resolver = new();
 
-    /// <summary>An <see cref="HttpClient"/> that dials through <see cref="ConnectAsync"/>.</summary>
+    /// <summary>An <see cref="HttpClient"/> that dials through <see cref="ConnectAsync"/>. Never through
+    /// Windows' proxy setting: it may be this app's own (WARP or HMS «весь трафик»), and the updater, the
+    /// Tor download and the bridge requests must not go through the tunnel they exist to build.</summary>
     internal static HttpClient Create(TimeSpan timeout) =>
-        new(new SocketsHttpHandler { ConnectCallback = ConnectAsync }) { Timeout = timeout };
+        new(new SocketsHttpHandler { ConnectCallback = ConnectAsync, UseProxy = false }) { Timeout = timeout };
 
     /// <summary>The same, but through a SOCKS5 proxy on loopback — which is how a download reaches a
     /// site this network refuses to carry at all.

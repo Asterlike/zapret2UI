@@ -10,6 +10,12 @@ namespace Zapret2UI.Services.Engine;
 /// </summary>
 public sealed class HostlistService
 {
+    /// <summary>The sites the HMS chain routes. A list in the same folder and format, edited on the same
+    /// tab — but never one the engine can be pointed at: it goes into Windows' proxy rule, not into
+    /// <c>--hostlist</c>. So <see cref="GetLists"/> leaves it out and the tab shows it in a group of its
+    /// own.</summary>
+    public const string HmsList = "hms";
+
     public HostlistService() => AppPaths.EnsureCreated();
 
     /// <summary>Names (without extension) of all available lists.</summary>
@@ -30,7 +36,9 @@ public sealed class HostlistService
                             // app-managed Telegram-proxy fronts (re-synced each launch) — not user-editable
                             && !n.Equals("tgproxy-fronts", StringComparison.OrdinalIgnoreCase)
                             // same for the WARP service domains, which the engine always covers
-                            && !n.Equals("warp-api", StringComparison.OrdinalIgnoreCase))
+                            && !n.Equals("warp-api", StringComparison.OrdinalIgnoreCase)
+                            // the HMS sites: listed apart, and never an engine list (see HmsList)
+                            && !n.Equals(HmsList, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }

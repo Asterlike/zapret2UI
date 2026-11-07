@@ -132,6 +132,10 @@ public static class NetProbe
         var (url, marker) = Recipe(host);
         var handler = new SocketsHttpHandler
         {
+            // Diagnostics measure the bypass on the real line. Through Windows' proxy setting — which may
+            // be this app's own WARP or HMS tunnel — they would measure the tunnel and report it as the
+            // bypass working.
+            UseProxy = false,
             AllowAutoRedirect = false,   // on HTTPS a real block is an RST, not a redirect; keep redirects visible
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(6),
@@ -288,6 +292,7 @@ public static class NetProbe
 
         var handler = new SocketsHttpHandler
         {
+            UseProxy = false,                                     // the real line, as above
             AutomaticDecompression = DecompressionMethods.None,   // count real wire bytes
             ConnectTimeout = TimeSpan.FromSeconds(6),
         };

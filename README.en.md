@@ -139,10 +139,15 @@ The official engine manual: [manual.en.md](https://github.com/bol-van/zapret2/bl
   **your own SOCKS5 proxy** — and the exit lands there too. The chain: **your browser → Zapret2UI →
   entrance (bridge → Tor, or your proxy) → Cloudflare WARP → site**; the tab draws it on the right from
   your settings. Only the listed sites take it — the shipped list is ChatGPT, Gemini and Grok, which
-  refuse by country — and everything else goes as usual. Bridges come with one button: from the Tor
-  Project and from ordinary Tor relays that answer from your network (no obfuscation, often faster). A
-  fast exit node can be measured and pinned, and then there are two connections to Cloudflare. Through
-  Tor it measured 2–6 Mbit/s — enough for a conversation.
+  refuse by country — and everything else goes as usual. The first time, the tab is a four-step wizard:
+  entrance, country, sites, "Switch on"; the program takes care of the bypass, the WARP device and the Tor
+  download itself and shows the connection step by step. The program picks bridges itself: fresh
+  ones from the Tor Project and ordinary Tor relays, handed to Tor all at once, and the ones that answered
+  are remembered and go first next time. An
+  exit node pins itself after the first connection (or, at a button, the fastest is measured), and then there are two connections to Cloudflare. Through
+  Tor it measured 2–6 Mbit/s — enough for a conversation. **All traffic** can go through the chain too:
+  the local network, the exceptions and the program's own requests go past it, and the "Never go out
+  directly" switch decides whether anything leaves from your address if it drops.
 - **Your own site lists** (host lists) and **your own targets**: any domain can be added.
 - **Autostart** at Windows logon — straight into the tray with no window and, if ticked, with the
   bypass and the Telegram proxy on; minimise to tray, quiet notifications in the corner.
@@ -193,7 +198,7 @@ the Telegram and WARP cards and the target selector; advanced adds nine tabs.
 |---|---|
 | **Главная** (Home) | The bypass toggle, the state, the target (Discord / YouTube / both), the Telegram and WARP cards, the selection and generation buttons |
 | **Стратегии** (Strategies) | The list of ready-made bypass methods and your saved ones. Select a row → "Применить" (Apply) |
-| **Хостлисты** (Host lists) | Domain lists the bypass applies to. Built-in ones refresh themselves; yours are left alone |
+| **Хостлисты** (Host lists) | Domain lists the bypass applies to. Built-in ones refresh themselves; yours are left alone. A separate group holds the site list for HMS |
 | **Диагностика** (Diagnostics) | The availability table by service, selection, generation and the DPI check |
 | **Журнал** (Journal) | Live output from the engine and the proxy. The first place to look if the bypass did not start |
 | **Telegram** | The built-in proxy: address, secret, port, autostart |

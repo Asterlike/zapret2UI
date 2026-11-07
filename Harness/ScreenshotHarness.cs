@@ -56,6 +56,38 @@ internal static class ScreenshotHarness
                 await SettleAndSnap(window, Path.Combine(outDir, file));
             }
 
+            // The HMS tab in its other states: the wizard step by step (it replaces the tab until finished,
+            // so the plain hms.png above cannot show it), then the finished tab with «Дополнительно» open
+            // and the step-by-step status of a connection half way through.
+            vm.SelectedTabIndex = 7;
+            vm.HmsWizardRestartCommand.Execute(null);
+            await SettleAndSnap(window, Path.Combine(outDir, "hms-wizard-1.png"));
+            vm.IngressIsTor = true;
+            for (int step = 2; step <= 4; step++)
+            {
+                vm.HmsWizardNextCommand.Execute(null);
+                await SettleAndSnap(window, Path.Combine(outDir, $"hms-wizard-{step}.png"));
+            }
+            vm.HmsWizardSkipCommand.Execute(null);
+            vm.ToggleHmsAdvancedCommand.Execute(null);
+            vm.PreviewChainStages();
+            await SettleAndSnap(window, Path.Combine(outDir, "hms-advanced.png"));
+            // The same tab at full height: «Дополнительно» opened runs well below the fold, and the
+            // bridges and the exit pin are exactly the part a normal-height shot cannot show.
+            window.Height = 1500;
+            await SettleAndSnap(window, Path.Combine(outDir, "hms-advanced-full.png"));
+            window.Height = 800;
+
+            // «Весь трафик»: the routing card in its other state, with the strict switch and its warning.
+            vm.HmsRouteAll = true;
+            await SettleAndSnap(window, Path.Combine(outDir, "hms-route-all.png"));
+            vm.HmsRouteAll = false;
+
+            // The HMS site list where it is edited: the Хостлисты tab, in its own group.
+            vm.GoToHmsListCommand.Execute(null);
+            await SettleAndSnap(window, Path.Combine(outDir, "hostlists-hms.png"));
+            vm.IsEditingHmsList = false;
+
             // Modals and dialogs get their own shots: they render ON TOP of the window, so a broken
             // style in one of them cannot be spotted in any of the tab screenshots above.
             // Walkthrough in both states: the held confirm button (first launch) and, after the

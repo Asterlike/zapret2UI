@@ -45,6 +45,9 @@ public sealed partial class MainViewModel
     /// <summary>Index of the WARP tab.</summary>
     internal const int WarpTabIndex = 6;
 
+    /// <summary>The Хостлисты tab, where the HMS site list is edited.</summary>
+    internal const int HostlistsTabIndex = 2;
+
     /// <summary>Index of the Настройки tab.</summary>
     internal const int SettingsTabIndex = 8;
 

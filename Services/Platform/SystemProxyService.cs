@@ -109,6 +109,53 @@ public static class SystemProxyService
         return script.Append("return ").Append(tail).Append(";}").ToString();
     }
 
+    /// <summary>The rule for «весь трафик через HMS»: every host to the chain, except what must never
+    /// leave the machine that way.
+    ///
+    /// <para><b>Always direct:</b> the machine itself (the same test as the routed rule), the local
+    /// network — private and link-local address literals and the <c>.local</c> / <c>.home.arpa</c>
+    /// names, so a router page, a printer or a NAS keeps working — and the exceptions, which here mean
+    /// «мимо цепочки» literally. The app's own requests are kept off this rule on the other side: its
+    /// direct clients do not read the system proxy at all (<c>UseProxy = false</c>).</para>
+    ///
+    /// <para><b>The listed sites stay strict</b>, exactly as in the routed rule: the chain and nothing
+    /// after it, so a dropped entrance cannot send them from the user's own address. Everything else
+    /// gets <c>DIRECT</c> as a fallback unless <paramref name="strict"/> — the user's choice between
+    /// «the internet keeps working when Tor drops» and «nothing leaves my address, ever». With
+    /// <paramref name="strict"/> the list is not written at all: every host is already strict, and the
+    /// rule stays short.</para></summary>
+    internal static string BuildRouteAllPac(int chainPort, IReadOnlyList<string> domains,
+                                            IReadOnlyList<string>? bypass, bool strict)
+    {
+        string chain = "\"SOCKS5 127.0.0.1:" + chainPort.ToString(CultureInfo.InvariantCulture) + "\"";
+
+        var script = new StringBuilder();
+        script.Append("function FindProxyForURL(url, host){")
+              .Append("var h=(\"\"+host).toLowerCase().replace(/^\\[|\\]$/g,\"\");")
+              .Append("if(isPlainHostName(h)||h==\"localhost\"||h==\"127.0.0.1\"||h==\"::1\")return \"DIRECT\";")
+              // The local network by address: 10/8, 172.16/12, 192.168/16, 169.254/16, IPv6 ULA and
+              // link-local. Matched as text on literals only — resolving a name here would put a DNS
+              // lookup in front of every request the browser makes.
+              .Append("if(/^(10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(h))return \"DIRECT\";")
+              .Append("if(/\\.(local|home\\.arpa)$/.test(h))return \"DIRECT\";");
+
+        var past = (bypass ?? Array.Empty<string>()).Select(Sanitise).Where(n => n.Length > 0).ToList();
+        if (past.Count > 0)
+            script.Append("var b=[").Append(string.Join(",", past.Select(n => "\"" + n + "\""))).Append("];")
+                  .Append("for(var i=0;i<b.length;i++){var e=b[i];")
+                  .Append("if(h==e||h.slice(-e.length-1)==\".\"+e)return \"DIRECT\";}");
+
+        if (strict) return script.Append("return ").Append(chain).Append(";}").ToString();
+
+        var names = domains.Select(Sanitise).Where(n => n.Length > 0).ToList();
+        if (names.Count > 0)
+            script.Append("var d=[").Append(string.Join(",", names.Select(n => "\"" + n + "\""))).Append("];")
+                  .Append("for(var i=0;i<d.length;i++){var s=d[i];")
+                  .Append("if(h==s||h.slice(-s.length-1)==\".\"+s)return ").Append(chain).Append(";}");
+
+        return script.Append("return \"").Append(chain.Trim('"')).Append("; DIRECT\";}").ToString();
+    }
+
     /// <summary>A domain goes straight into JavaScript here, so anything that is not a domain does not go
     /// in at all. The list is ours today; a quote that slipped through a list the user can edit would
     /// break the PAC, and a broken PAC is a browser going DIRECT.</summary>
@@ -122,6 +169,35 @@ public static class SystemProxyService
 
         return name;
     }
+
+    /// <summary>How many more names, about as long as the ones already listed, still fit in the rule.
+    ///
+    /// <para>Counted against the longest form the rule takes — both ports set, five digits each — so the
+    /// number does not shrink when «весь трафик» is switched on later. Each name costs its own length
+    /// plus a quote pair and a comma inside the script, and a third more once base64 has had it.
+    /// MEASURED (Phase 0): about 54 names of 15 characters fit an empty rule; the shipped nine use 798 of
+    /// the 1900.</para></summary>
+    internal static int RoomFor(IReadOnlyList<string> domains, IReadOnlyList<string>? bypass = null)
+    {
+        int used = LongestRuleLength(domains, bypass);
+        var names = domains.Select(Sanitise).Where(n => n.Length > 0).ToList();
+        double average = names.Count > 0 ? names.Average(n => n.Length) : 12;
+        double each = (Math.Ceiling(average) + 3) * 4 / 3;
+        return Math.Max(0, (int)((PacUrlLimit - used) / each));
+    }
+
+    /// <summary>True when the rule for this list is too long for Windows to carry — then it is not
+    /// applied at all (see <c>MainViewModel.SyncSystemProxy</c>).</summary>
+    internal static bool Overflows(IReadOnlyList<string> domains, IReadOnlyList<string>? bypass = null) =>
+        LongestRuleLength(domains, bypass) > PacUrlLimit;
+
+    /// <summary>The list can end up in either rule — «только список» or «весь трафик» without the strict
+    /// switch, which carries the local-network test on top of the same list — and the counter has to
+    /// hold for whichever is longer, or a list that fits today stops being applied the day the user flips
+    /// the switch.</summary>
+    private static int LongestRuleLength(IReadOnlyList<string> domains, IReadOnlyList<string>? bypass) =>
+        Math.Max(PacUrl(BuildPac(65535, domains, 65535, bypass)).Length,
+                 PacUrl(BuildRouteAllPac(65535, domains, bypass, strict: false)).Length);
 
     /// <summary>The PAC as Windows takes it: base64 inside the URL, so nothing has to serve it.</summary>
     internal static string PacUrl(string script) =>

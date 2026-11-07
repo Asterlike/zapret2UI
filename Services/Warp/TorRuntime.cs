@@ -84,10 +84,36 @@ internal sealed class TorRuntime : IDisposable
     private long _lastProgress;
     private bool _stalled;
 
+    /// <summary>When this launch started, and whether tor has complained it cannot get through — the two
+    /// halves of telling «no bridge answers at all» from «slow» (see <see cref="IsUnreachable"/>).</summary>
+    private long _launchedAt;
+    private bool _problemSeen;
+
     /// <summary>The country and bridges the running tor was started with, so a second request for the
     /// same thing reuses it. The transport sweep asks once per attempt, and bootstrapping again for each
     /// of them would turn a few seconds into a few minutes.</summary>
     private string _options = "";
+
+    /// <summary>The bridge lines the running tor was given, and the fingerprints its log said it reached
+    /// — fresh off the network, or out of its cache — in the order it said so. See
+    /// <see cref="BridgePool"/> for why the log is the test.</summary>
+    private List<string> _launched = new();
+    private readonly List<string> _freshBridges = new();
+    private readonly List<string> _cachedBridges = new();
+
+    /// <summary>The bridges of the current run that tor reached, best first, at most
+    /// <see cref="BridgePool.Keep"/>.</summary>
+    internal IReadOnlyList<string> AnsweredBridges
+    {
+        get
+        {
+            lock (_lock) return BridgePool.Answered(_launched, _freshBridges.ToList(), _cachedBridges.ToList());
+        }
+    }
+
+    /// <summary>True when the last start failed because tor never finished bootstrapping — the failure
+    /// that bridges cause and fresh bridges can mend — rather than for any other reason.</summary>
+    internal bool BootstrapFailed { get; private set; }
 
     /// <summary>Every line tor writes, for the journal.</summary>
     public event Action<string>? LogLine;
@@ -369,6 +395,7 @@ internal sealed class TorRuntime : IDisposable
                                                string pin, CancellationToken ct)
     {
         Stop();
+        BootstrapFailed = false;
 
         List<string> bridges = ParseBridges(bridgesText);
         string ptConfig = ReadPtConfig();
@@ -411,8 +438,13 @@ internal sealed class TorRuntime : IDisposable
             _bootstrapped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _progress = 0;
             _stalled = false;
+            _problemSeen = false;
+            _launched = bridges;
+            _freshBridges.Clear();
+            _cachedBridges.Clear();
         }
         Interlocked.Exchange(ref _lastProgress, Environment.TickCount64);
+        Interlocked.Exchange(ref _launchedAt, Environment.TickCount64);
 
         try
         {
@@ -449,6 +481,7 @@ internal sealed class TorRuntime : IDisposable
         }
 
         lock (_lock) _stalled = stalled;
+        BootstrapFailed = true;
         int reached = Interlocked.CompareExchange(ref _progress, 0, 0);
         Stop();
         return WarpResult.Fail(bridges.Count > 0
@@ -696,12 +729,41 @@ internal sealed class TorRuntime : IDisposable
 
             if (Environment.TickCount64 - Interlocked.Read(ref _lastProgress) > StallMs)
                 return (false, true);
+
+            // Not a stall but a wall: nothing got through, so starting the same bridges again is the one
+            // thing that cannot help. Reported as not stalled, which skips that second launch and hands the
+            // caller the failure at once — for picked bridges, the cue to fetch fresh ones.
+            bool problem;
+            lock (_lock) problem = _problemSeen;
+            if (IsUnreachable(Interlocked.CompareExchange(ref _progress, 0, 0),
+                              Environment.TickCount64 - Interlocked.Read(ref _launchedAt), problem))
+            {
+                Log(Loc.T("[tor] за {0} с не прошло ни одно рукопожатие с мостом — попытка прекращена",
+                          UnreachableMs / 1000));
+                return (false, false);
+            }
         }
         return (false, false);
     }
 
     /// <summary>How long tor may sit on the same percentage before the attempt counts as dead.</summary>
     private const int StallMs = 75_000;
+
+    /// <summary>How long a launch may go without one finished handshake while tor complains.</summary>
+    internal const int UnreachableMs = 30_000;
+
+    /// <summary>Tor's «handshake_done»: the first point at which SOME bridge or relay has answered.</summary>
+    internal const int HandshakeDone = 15;
+
+    /// <summary>True when a launch has had long enough and no bridge has answered at all.
+    ///
+    /// <para>MEASURED, Phase 0: on bridges that work, tor passes «handshake_done» (15%) within 5 seconds
+    /// (r2: 10% at 4.3 s, 15% at 5.0 s). On relays the network cut by protocol it sat below it with
+    /// «Problem bootstrapping … TLS_ERROR» repeating, and only the 75-second stall rule ended it — plus a
+    /// second launch of the same dead set. Thirty seconds leaves a slow WebTunnel six times the healthy
+    /// margin; requiring tor's own complaint keeps a quiet, merely slow start from being cut.</para></summary>
+    internal static bool IsUnreachable(int progress, long elapsedMs, bool problemSeen) =>
+        problemSeen && progress < HandshakeDone && elapsedMs > UnreachableMs;
 
     private static readonly Regex BootstrapPercent =
         new(@"Bootstrapped (\d{1,3})%", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -721,6 +783,18 @@ internal sealed class TorRuntime : IDisposable
                 Report(Loc.T("Tor подключается… {0}%", percent));
             }
             if (percent >= 100) _bootstrapped?.TrySetResult(true);
+        }
+        else if (text.Contains("Problem bootstrapping", StringComparison.Ordinal))
+        {
+            lock (_lock) _problemSeen = true;
+        }
+        else if (BridgePool.TryReadDescriptor(text, out string print, out bool fresh))
+        {
+            lock (_lock)
+            {
+                List<string> list = fresh ? _freshBridges : _cachedBridges;
+                if (!list.Contains(print)) list.Add(print);
+            }
         }
 
         Log("[tor] " + text);

@@ -114,6 +114,17 @@ public sealed partial class MainViewModel
         bool wasAutostart = Settings.Autostart;
         if (IsRunning) _engine.Stop();
         if (_tgProxy.IsRunning) _tgProxy.Stop();
+        // WARP and the HMS chain too: the dialog promises every proxy stops, and both would otherwise
+        // keep running on settings that have just been put back — the chain on an entrance reset to
+        // «напрямую».
+        _chainRestart?.Cancel();
+        _masque.Stop();
+        _chain.Stop();
+        _isMasqueOn = false;
+        _isChainOn = false;
+        MasqueStatus = Loc.T("Прокси выключен.");
+        ChainStatus = Loc.T("Цепочка выключена.");
+        _proxyApplied = default;            // the next rule written is news again, and the journal says so
         // Windows' proxy setting is ours to put back while we still remember what it was — the reset
         // switches the toggle that drove it off, and the backup would then have nothing to explain it.
         RestoreStaleSystemProxy();
@@ -136,6 +147,7 @@ public sealed partial class MainViewModel
         // getter on an empty property name), then the proxy card and command states are brought in line.
         OnPropertyChanged(string.Empty);
         RefreshTelegramProxyStatus();
+        NotifyMasqueState();
         RaiseCommandStates();
 
         AppendLog(Loc.T("Настройки сброшены к значениям по умолчанию."));

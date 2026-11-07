@@ -70,6 +70,57 @@
                 </StackPanel>
             </Grid>
         </DataTemplate>
+
+        <!-- One part of switching the HMS chain on: a dot that says how far it got, the part's name and,
+             once known, what it found (the entrance's country, the exit's). No animation on the running
+             dot — a Forever storyboard is exactly what kept the window's CPU awake before. -->
+        <DataTemplate x:Key="ChainStageTemplate">
+            <DockPanel Margin="0,0,0,6">
+                <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{StaticResource Muted2Brush}"
+                         VerticalAlignment="Center" Margin="2,0,10,0"/>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Style="{StaticResource Muted}" FontSize="11.5"
+                           VerticalAlignment="Center"
+                           Visibility="{Binding HasDetail, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock x:Name="Name" Text="{Binding Title}" FontSize="12.5" Foreground="{StaticResource FgMutedBrush}"
+                           VerticalAlignment="Center"/>
+            </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                    <Setter TargetName="Dot" Property="Fill" Value="{StaticResource AccentBrush}"/>
+                    <Setter TargetName="Name" Property="Foreground" Value="{StaticResource FgBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsDone}" Value="True">
+                    <Setter TargetName="Dot" Property="Fill" Value="{StaticResource SuccessBrush}"/>
+                    <Setter TargetName="Name" Property="Foreground" Value="{StaticResource FgBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsFailed}" Value="True">
+                    <Setter TargetName="Dot" Property="Fill" Value="{StaticResource DangerBrush}"/>
+                    <Setter TargetName="Name" Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- One list on the Хостлисты tab: an icon and the name. Shared by the engine lists and the HMS
+             group, so the two read as the same kind of thing kept in two places. -->
+        <DataTemplate x:Key="HostlistItemTemplate">
+            <StackPanel Orientation="Horizontal">
+                <Border Width="28" Height="28" CornerRadius="12" VerticalAlignment="Center"
+                        Background="{StaticResource AccentSoftBrush}"
+                        BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1">
+                    <ctl:IconText Icon="{StaticResource Icon.FileText}" IconSize="13"
+                                  Foreground="{StaticResource FgBrush}" HorizontalAlignment="Center"/>
+                </Border>
+                <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}"
+                           FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0"/>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- A country chip for the Tor entrance. Chips rather than a text box: a chip cannot hold a code
+             torrc does not know, and such a code used to leave the exit silently unpinned. -->
+        <DataTemplate x:Key="CountryChipTemplate">
+            <RadioButton Style="{StaticResource ChipButton}" Content="{Binding Name}" Margin="0,0,0,8"
+                         IsChecked="{Binding IsSelected, Mode=TwoWay}" ToolTip="{Binding Code}"/>
+        </DataTemplate>
     </Window.Resources>
 
     <shell:WindowChrome.WindowChrome>
@@ -789,29 +840,42 @@
                         <Border Grid.Column="0" Style="{StaticResource Card}" Padding="8" Margin="0,0,16,0">
                             <Grid>
                                 <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <ListBox Grid.Row="0" ItemsSource="{Binding Hostlists}"
+                                <TextBlock Grid.Row="0" Text="{loc:Loc 'Для обхода'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="8,4,0,6"
+                                           ToolTip="{loc:Loc 'Выбранный список — тот, с которым работает обход'}"/>
+                                <!-- The engine lists. Dimmed while the HMS list is open in the editor, so the
+                                     highlighted row here (the engine's list) is not read as the one edited.
+                                     A click anywhere on it returns the editor to it (MainWindow.xaml.cs). -->
+                                <ListBox Grid.Row="1" ItemsSource="{Binding Hostlists}" x:Name="EngineLists"
                                          SelectedItem="{Binding SelectedHostlist}"
-                                         ItemContainerStyle="{StaticResource SelectableItem}">
-                                    <ListBox.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Orientation="Horizontal">
-                                                <Border Width="28" Height="28" CornerRadius="12" VerticalAlignment="Center"
-                                                        Background="{StaticResource AccentSoftBrush}"
-                                                        BorderBrush="{StaticResource BorderBrush2}" BorderThickness="1">
-                                                    <ctl:IconText Icon="{StaticResource Icon.FileText}" IconSize="13"
-                                                                  Foreground="{StaticResource FgBrush}" HorizontalAlignment="Center"/>
-                                                </Border>
-                                                <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}"
-                                                           FontSize="13" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListBox.ItemTemplate>
+                                         ItemContainerStyle="{StaticResource SelectableItem}"
+                                         ItemTemplate="{StaticResource HostlistItemTemplate}"
+                                         PreviewMouseLeftButtonDown="EngineLists_PreviewMouseLeftButtonDown">
+                                    <ListBox.Style>
+                                        <Style TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsEditingHmsList}" Value="True">
+                                                    <Setter Property="Opacity" Value="0.55"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ListBox.Style>
                                 </ListBox>
-                                <Button Grid.Row="1" Content="{loc:Loc '+ Новый список'}" Command="{Binding NewHostlistCommand}"
+                                <Button Grid.Row="2" Content="{loc:Loc '+ Новый список'}" Command="{Binding NewHostlistCommand}"
                                         Style="{StaticResource GhostButton}" Margin="4,8,4,4"/>
+                                <!-- The HMS sites: same folder, same format, but a list the engine is never
+                                     pointed at — so it stands apart and cannot be selected for the bypass. -->
+                                <StackPanel Grid.Row="3" Margin="0,10,0,0">
+                                    <TextBlock Text="{loc:Loc 'Для HMS — смены страны'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="8,0,0,6"
+                                               ToolTip="{loc:Loc 'Сайты, которые идут через цепочку HMS. Обход этот список не использует.'}"/>
+                                    <ListBox ItemsSource="{Binding HmsListNames}" SelectedItem="{Binding SelectedSpecialList}"
+                                             ItemContainerStyle="{StaticResource SelectableItem}"
+                                             ItemTemplate="{StaticResource HostlistItemTemplate}"/>
+                                </StackPanel>
                             </Grid>
                         </Border>
 
@@ -824,8 +888,15 @@
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
-                                <TextBlock Grid.Row="0" Text="{Binding SelectedHostlistOrHint}"
-                                           FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Bold"/>
+                                <StackPanel Grid.Row="0">
+                                    <TextBlock Text="{Binding EditedListTitle}"
+                                               FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Bold"/>
+                                    <StackPanel Visibility="{Binding IsEditingHmsList, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                   Text="{loc:Loc 'Сайты, которые идут через цепочку HMS. Домен покрывает всё, что под ним. Обход этот список не использует; исключения — на вкладке HMS.'}"/>
+                                        <TextBlock Text="{Binding HmsListRoomLine}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </StackPanel>
 
                                 <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,12">
                                     <TextBox Width="300" Text="{Binding NewDomain, UpdateSourceTrigger=PropertyChanged}"/>
@@ -1472,6 +1543,8 @@
                                                            Text="{loc:Loc 'Обычно через прокси идёт только то, что вы в него направили. С этой галочкой адрес прописывается в настройках прокси Windows, и его подхватывают Chrome, Edge и большинство программ — вписывать ничего не нужно. Настройка ставится, только когда подключение проверено, и снимается при выключении WARP и при выходе из программы.'}"/>
                                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
                                                            Text="{loc:Loc 'Firefox системную настройку не читает — ему адрес нужно вписать вручную. И помните, что через Cloudflare пойдёт всё, что слушается этой настройки, — мессенджеры, загрузки: это лишний крюк там, где он не нужен.'}"/>
+                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
+                                                           Text="{loc:Loc 'С «весь трафик» на вкладке HMS эта галочка не совмещается: Windows держит одно правило, и включённая позже выключает другую.'}"/>
                                             </StackPanel>
                                         </Border>
 
@@ -1502,9 +1575,11 @@
                      entrance decides the country. The AI sites are only the list it ships with, because
                      they are what refuses by country today.
 
-                     The diagram at the top carries the explanation that used to be four numbered
-                     paragraphs down the right-hand side. It is built from the live settings, so it shows
-                     the chain the user actually has rather than the one the manual describes. -->
+                     Until the wizard has been finished once, the tab IS the wizard: three questions only
+                     the user can answer (entrance, country, sites), and one button that does the rest —
+                     the bypass, the WARP device, the Tor download. Afterwards the tab is the switch, the
+                     step-by-step status and the sites; entrance, bridges and exit pin fold away under
+                     «Дополнительно». The diagram on the right is built from the live settings in both. -->
                 <TabItem Header="HMS">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24">
                         <Grid MaxWidth="1240" HorizontalAlignment="Left">
@@ -1525,11 +1600,11 @@
                                 </DockPanel>
                                 <TextBlock Style="{StaticResource Muted}" Margin="0,3,0,0" TextWrapping="Wrap"
                                            MaxWidth="860" HorizontalAlignment="Left"
-                                           Text="{loc:Loc 'Несколько звеньев подряд. Обход доводит до входа, вход задаёт страну, Cloudflare выдаёт адрес, которому доверяют. Сервис видит страну входа, а не вашу — и этим лечится «недоступно в вашем регионе», против которого обход бессилен.'}"/>
+                                           Text="{loc:Loc 'Сайты из списка открываются так, будто вы в другой стране. Это против «недоступно в вашем регионе» — там обход бессилен.'}"/>
                             </StackPanel>
 
-                            <!-- Controls in the middle, how the chain is built in the right-hand third that
-                                 used to stand empty. Folds underneath below 1000 px (see Controls/SidePanel). -->
+                            <!-- Controls in the middle, how the chain is built in the right-hand third.
+                                 Folds underneath below 1000 px (see Controls/SidePanel). -->
                             <Grid Grid.Row="1" ctl:SidePanel.CollapseBelow="1000" ctl:SidePanel.SideWidth="340">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -1541,7 +1616,109 @@
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
-                                <Grid Grid.Column="0">
+                                <!-- ===== The wizard =====
+                                     A FIXED width, not a MaxWidth: this Grid is sized by its content, and
+                                     SidePanel folds the side column when the Grid is under 1000 px. A
+                                     narrow card made the Grid narrow → folded → the full-width side panel
+                                     made it wide → unfolded, and WPF gave up mid-cycle with a blank tab.
+                                     660 + 18 + 340 stays above the fold; the window's 880 px minimum
+                                     still has room for it once folded. -->
+                                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="22" Width="660" HorizontalAlignment="Left"
+                                        VerticalAlignment="Top"
+                                        Visibility="{Binding ShowHmsWizard, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding HmsWizardStepText}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,0,0,6"/>
+
+                                        <!-- 1. Вход -->
+                                        <StackPanel Visibility="{Binding HmsWizardOnEntrance, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{loc:Loc 'Через что выходить'}" Style="{StaticResource H2}" Margin="0,0,0,6"/>
+                                            <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,14"
+                                                       Text="{loc:Loc 'От входа зависит страна, которую увидят сайты.'}"/>
+                                            <WrapPanel>
+                                                <RadioButton Style="{StaticResource ChipButton}" GroupName="HmsWizardIngress" Margin="0,0,0,8"
+                                                             IsChecked="{Binding IngressIsTor, Mode=TwoWay}">
+                                                    <StackPanel MaxWidth="230">
+                                                        <TextBlock Text="Tor" FontSize="13.5"/>
+                                                        <TextBlock Text="{loc:Loc 'Бесплатно, своего ничего не нужно. Медленно: 2–6 Мбит/с.'}"
+                                                                   FontWeight="Normal" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                                    </StackPanel>
+                                                </RadioButton>
+                                                <RadioButton Style="{StaticResource ChipButton}" GroupName="HmsWizardIngress" Margin="0,0,0,8"
+                                                             IsChecked="{Binding IngressIsProxy, Mode=TwoWay}">
+                                                    <StackPanel MaxWidth="230">
+                                                        <TextBlock Text="{loc:Loc 'Свой прокси'}" FontSize="13.5"/>
+                                                        <TextBlock Text="{loc:Loc 'SOCKS5 вашего клиента VLESS или Shadowsocks. Быстрее.'}"
+                                                                   FontWeight="Normal" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                                    </StackPanel>
+                                                </RadioButton>
+                                            </WrapPanel>
+                                        </StackPanel>
+
+                                        <!-- 2. Страна (Tor) или адрес (свой прокси) -->
+                                        <StackPanel Visibility="{Binding HmsWizardOnCountry, Converter={StaticResource BoolToVis}}">
+                                            <StackPanel Visibility="{Binding IngressIsTor, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="{loc:Loc 'Страна'}" Style="{StaticResource H2}" Margin="0,0,0,6"/>
+                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,14"
+                                                           Text="{loc:Loc 'Эту страну увидят сайты из списка.'}"/>
+                                                <ItemsControl ItemsSource="{Binding TorCountries}" ItemTemplate="{StaticResource CountryChipTemplate}" Focusable="False">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                            <StackPanel Visibility="{Binding IngressIsProxy, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="{loc:Loc 'Адрес прокси'}" Style="{StaticResource H2}" Margin="0,0,0,6"/>
+                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,12"
+                                                           Text="{loc:Loc 'Порт SOCKS5 вашего клиента. Страна — та, где стоит ваш сервер.'}"/>
+                                                <TextBox Text="{Binding MasqueIngressProxy, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         HorizontalAlignment="Left" MinWidth="260"
+                                                         ToolTip="{loc:Loc 'Адрес и порт SOCKS5, например 127.0.0.1:10808'}"/>
+                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                           Text="{loc:Loc 'Например: 127.0.0.1:10808. С логином — socks5://логин:пароль@адрес:порт.'}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <!-- 3. Сайты -->
+                                        <StackPanel Visibility="{Binding HmsWizardOnSites, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{loc:Loc 'Какие сайты'}" Style="{StaticResource H2}" Margin="0,0,0,12"/>
+                                            <CheckBox Content="{loc:Loc 'Вести эти сайты через цепочку'}"
+                                                      IsChecked="{Binding MasqueAiRouting, Mode=TwoWay}" Style="{StaticResource ToggleSwitch}"/>
+                                            <TextBlock Text="{Binding HmsWizardSites}" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                                       TextWrapping="Wrap" Margin="0,12,0,0"/>
+                                            <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5" Margin="0,10,0,0"
+                                                       Text="{loc:Loc 'В комплекте — сайты ИИ: они чаще всего отказывают по стране. Список меняется потом на этой вкладке. Остальные сайты идут как обычно.'}"/>
+                                        </StackPanel>
+
+                                        <!-- 4. Включить -->
+                                        <StackPanel Visibility="{Binding HmsWizardOnFinish, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{loc:Loc 'Всё готово'}" Style="{StaticResource H2}" Margin="0,0,0,8"/>
+                                            <TextBlock Text="{Binding HmsWizardSummary}" TextWrapping="Wrap" FontSize="12.5"/>
+                                            <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5" Margin="0,10,0,0"
+                                                       Text="{loc:Loc 'Остальное программа сделает сама: запустит обход, если он выключен, и создаст устройство WARP.'}"/>
+                                            <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5" Margin="0,6,0,0"
+                                                       Visibility="{Binding IngressIsTor, Converter={StaticResource BoolToVis}}"
+                                                       Text="{loc:Loc 'В первый раз она скачает Tor (21 МБ) и подберёт мосты — подключение займёт пару минут. Дальше — около минуты.'}"/>
+                                        </StackPanel>
+
+                                        <DockPanel Margin="0,22,0,0" LastChildFill="False">
+                                            <Button DockPanel.Dock="Left" Content="{loc:Loc 'Настроить вручную'}" Command="{Binding HmsWizardSkipCommand}"
+                                                    Style="{StaticResource GhostButton}"
+                                                    ToolTip="{loc:Loc 'Закрыть мастер и показать все настройки'}"/>
+                                            <Button DockPanel.Dock="Right" Content="{loc:Loc 'Включить'}" Command="{Binding HmsWizardFinishCommand}"
+                                                    Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
+                                                    Visibility="{Binding HmsWizardOnFinish, Converter={StaticResource BoolToVis}}"/>
+                                            <Button DockPanel.Dock="Right" Content="{loc:Loc 'Далее'}" Command="{Binding HmsWizardNextCommand}"
+                                                    Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
+                                                    Visibility="{Binding HmsWizardOnFinish, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+                                            <Button DockPanel.Dock="Right" Content="{loc:Loc 'Назад'}" Command="{Binding HmsWizardBackCommand}"
+                                                    Style="{StaticResource GhostButton}"
+                                                    Visibility="{Binding HmsWizardOnEntrance, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- ===== The tab after the wizard ===== -->
+                                <Grid Grid.Column="0" Visibility="{Binding ShowHmsWizard, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="18"/>
@@ -1555,7 +1732,13 @@
                                                 <CheckBox Content="{loc:Loc 'Цепочка включена'}" IsChecked="{Binding IsChainEnabled, Mode=TwoWay}"
                                                           IsEnabled="{Binding CanToggleChain}" Style="{StaticResource ToggleSwitch}"
                                                           ToolTip="{loc:Loc 'Второе подключение к WARP — через выбранный вход'}"/>
-                                                <TextBlock Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,10,0,0"
+                                                <!-- What the connection is doing, part by part: a minute of one
+                                                     changing line reads as a hang, and a failure should point at
+                                                     the part that failed. -->
+                                                <ItemsControl ItemsSource="{Binding ChainStages}" ItemTemplate="{StaticResource ChainStageTemplate}"
+                                                              Focusable="False" Margin="0,12,0,0"
+                                                              Visibility="{Binding HasChainStages, Converter={StaticResource BoolToVis}}"/>
+                                                <TextBlock Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,8,0,0"
                                                            Visibility="{Binding HasChainStatus, Converter={StaticResource BoolToVis}}"
                                                            Text="{Binding ChainStatus}"/>
                                                 <Border Background="#1FFFFFFF" CornerRadius="12" Padding="12,9" Margin="0,12,0,0">
@@ -1565,97 +1748,117 @@
                                                     </StackPanel>
                                                 </Border>
                                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,10,0,0"
-                                                           Text="{loc:Loc 'Отдельный выключатель: обычный прокси WARP на соседней вкладке работает сам по себе, на полной скорости, и через цепочку не идёт.'}"/>
-                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
                                                            Visibility="{Binding IngressIsDirect, Converter={StaticResource BoolToVis}}"
-                                                           Text="{loc:Loc 'Сейчас выбран вход «Напрямую» — цепочки нет, и страна не изменится: сайты из списка пойдут через обычный прокси WARP, если он включён. Для другой страны выберите «Свой прокси» или «Tor».'}"/>
-                                                <Button Content="{loc:Loc 'Открыть вкладку WARP'}" Command="{Binding GoToWarpTabCommand}"
-                                                        Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                                                           Text="{loc:Loc 'Вход «Напрямую» страну не меняет. Выберите Tor или свой прокси в «Дополнительно».'}"/>
+                                                <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,10,0,0"
+                                                           Text="{loc:Loc 'Прокси на вкладке WARP работает отдельно и через цепочку не идёт.'}"/>
                                             </StackPanel>
                                         </Border>
 
-                                        <!-- Вход. Три варианта чипами — теми же, что на «Главной» и в «Настройках»,
-                                             чтобы не заводить новый стиль контрола ради трёх кнопок. -->
+                                        <!-- Дополнительно: всё, что мастер уже выбрал. Свёрнуто — вкладка,
+                                             на которую возвращаются, короткая. -->
                                         <Border Style="{StaticResource Card}" Padding="18" Margin="0,16,0,0">
                                             <StackPanel>
-                                                <TextBlock Text="{loc:Loc 'Вход'}" Style="{StaticResource H2}" Margin="0,0,0,8"/>
-                                                <TextBlock Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"
-                                                           Text="{loc:Loc 'Звено, которое задаёт страну. Свой прокси — если он есть, Tor — если его нет.'}"/>
+                                                <DockPanel>
+                                                    <Button DockPanel.Dock="Right" Content="{Binding HmsAdvancedButtonText}"
+                                                            Command="{Binding ToggleHmsAdvancedCommand}" Style="{StaticResource GhostButton}"
+                                                            VerticalAlignment="Center"/>
+                                                    <TextBlock Text="{loc:Loc 'Дополнительно'}" Style="{StaticResource H2}" VerticalAlignment="Center"/>
+                                                </DockPanel>
+                                                <TextBlock Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                           Visibility="{Binding ShowHmsAdvanced, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"
+                                                           Text="{loc:Loc 'Вход, страна, мосты Tor и выходной узел.'}"/>
 
-                                                <WrapPanel Margin="0,0,0,4">
-                                                    <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
-                                                                 Content="{loc:Loc 'Напрямую'}" Margin="0,0,0,8"
-                                                                 IsChecked="{Binding IngressIsDirect, Mode=TwoWay}"
-                                                                 ToolTip="{loc:Loc 'Без цепочки: выход в вашей стране'}"/>
-                                                    <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
-                                                                 Content="{loc:Loc 'Свой прокси'}" Margin="0,0,0,8"
-                                                                 IsChecked="{Binding IngressIsProxy, Mode=TwoWay}"
-                                                                 ToolTip="{loc:Loc 'SOCKS5-порт вашего клиента VLESS или Shadowsocks'}"/>
-                                                    <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
-                                                                 Content="Tor" Margin="0,0,0,8"
-                                                                 IsChecked="{Binding IngressIsTor, Mode=TwoWay}"
-                                                                 ToolTip="{loc:Loc 'Бесплатный вход: Tor с выходом в выбранной стране'}"/>
-                                                </WrapPanel>
-
-                                                <StackPanel Visibility="{Binding IngressIsProxy, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="{loc:Loc 'Прокси входа (SOCKS5)'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,6,0,4"/>
-                                                    <TextBox Text="{Binding MasqueIngressProxy, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                             HorizontalAlignment="Left" MinWidth="240"
-                                                             ToolTip="{loc:Loc 'Адрес и порт SOCKS5, например 127.0.0.1:10808'}"/>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
-                                                               Text="{loc:Loc 'Например: 127.0.0.1:10808. С логином — socks5://логин:пароль@адрес:порт.'}"/>
-                                                </StackPanel>
-
-                                                <StackPanel Visibility="{Binding IngressIsTor, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="{loc:Loc 'Страна выхода Tor'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,6,0,4"/>
-                                                    <TextBox Text="{Binding MasqueTorCountry, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                             HorizontalAlignment="Left" MinWidth="70"
-                                                             ToolTip="{loc:Loc 'Двухбуквенный код страны'}"/>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
-                                                               Text="{Binding TorCountriesHint}"/>
-                                                    <TextBlock Text="{loc:Loc 'Мосты, по одному в строке'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,10,0,4"/>
-                                                    <TextBox Text="{Binding MasqueTorBridges, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                             AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="96"
-                                                             VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFont}" FontSize="11"
-                                                             ToolTip="{loc:Loc 'Строки вида webtunnel …, obfs4 … или адрес:порт отпечаток — обычное реле'}"/>
-                                                    <!-- Две кнопки, обе по нажатию и обе только дополняют поле:
-                                                         список остаётся тем, что человек ведёт сам. -->
-                                                    <WrapPanel Margin="0,8,0,0">
-                                                        <Button Content="{loc:Loc 'Получить мосты'}" Command="{Binding FetchBridgesCommand}"
-                                                                Style="{StaticResource GhostButton}" Margin="0,0,8,4"
-                                                                ToolTip="{loc:Loc 'Спросить мосты у Tor Project и найти обычные реле, до которых отсюда есть связь'}"/>
-                                                        <Button Content="{loc:Loc 'Проверить скорость'}" Command="{Binding TestBridgesCommand}"
-                                                                Style="{StaticResource GhostButton}" Margin="0,0,8,4"
-                                                                ToolTip="{loc:Loc 'Поднять каждый мост по очереди и замерить. Цепочка при этом должна быть выключена.'}"/>
+                                                <StackPanel Visibility="{Binding ShowHmsAdvanced, Converter={StaticResource BoolToVis}}" Margin="0,12,0,0">
+                                                    <TextBlock Text="{loc:Loc 'Вход'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,0,0,6"/>
+                                                    <WrapPanel Margin="0,0,0,4">
+                                                        <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
+                                                                     Content="{loc:Loc 'Напрямую'}" Margin="0,0,0,8"
+                                                                     IsChecked="{Binding IngressIsDirect, Mode=TwoWay}"
+                                                                     ToolTip="{loc:Loc 'Без цепочки: выход в вашей стране'}"/>
+                                                        <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
+                                                                     Content="{loc:Loc 'Свой прокси'}" Margin="0,0,0,8"
+                                                                     IsChecked="{Binding IngressIsProxy, Mode=TwoWay}"
+                                                                     ToolTip="{loc:Loc 'SOCKS5-порт вашего клиента VLESS или Shadowsocks'}"/>
+                                                        <RadioButton Style="{StaticResource ChipButton}" GroupName="MasqueIngress"
+                                                                     Content="Tor" Margin="0,0,0,8"
+                                                                     IsChecked="{Binding IngressIsTor, Mode=TwoWay}"
+                                                                     ToolTip="{loc:Loc 'Бесплатный вход: Tor с выходом в выбранной стране'}"/>
                                                     </WrapPanel>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
-                                                               Visibility="{Binding HasBridgeStatus, Converter={StaticResource BoolToVis}}"
-                                                               Text="{Binding BridgeStatus}"/>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
-                                                               Text="{loc:Loc 'Кнопка берёт мосты у Tor Project и заодно ищет обычные реле, отвечающие с вашей сети: они без маскировки и часто быстрее мостов. Свои строки можно вставить руками — их выдаёт бот @GetBridgesBot.'}"/>
 
-                                                    <!-- Закрепление выхода. Главное здесь не скорость, а то,
-                                                         что адрес перестаёт меняться при каждом
-                                                         переподключении. -->
-                                                    <TextBlock Text="{loc:Loc 'Выходной узел'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,14,0,4"/>
-                                                    <WrapPanel>
-                                                        <Button Content="{loc:Loc 'Подобрать выход'}" Command="{Binding PickExitCommand}"
-                                                                Style="{StaticResource GhostButton}" Margin="0,0,8,4"
-                                                                ToolTip="{loc:Loc 'Замерить самые быстрые узлы выбранной страны и закрепить лучший. Цепочка при этом должна быть выключена.'}"/>
-                                                        <Button Content="{loc:Loc 'Снять закрепление'}" Command="{Binding ClearExitCommand}"
-                                                                Style="{StaticResource GhostButton}" Margin="0,0,8,4"
-                                                                Visibility="{Binding HasPinnedExit, Converter={StaticResource BoolToVis}}"
-                                                                ToolTip="{loc:Loc 'Вернуться к любому узлу в выбранной стране'}"/>
-                                                    </WrapPanel>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
-                                                               Visibility="{Binding HasPinnedExit, Converter={StaticResource BoolToVis}}"
-                                                               Text="{Binding PinnedExitLine}"/>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
-                                                               Text="{loc:Loc 'Без закрепления Tor берёт новый узел на каждое соединение — для сервиса это каждый раз новый посетитель. Закрепление к тому же разрешает второе соединение с Cloudflare: адрес у них общий. Замерено: у узлов с близкой полосой по консенсусу скорость различалась в 15 раз.'}"/>
-                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
-                                                               Text="{loc:Loc 'При первом включении программа скачает Tor — 21 МБ, через сам WARP: сайт Tor в России блокируют. Обход на «Главной» должен быть запущен — пока цепочка через Tor включена, он работает для всех сайтов, а не только для списков, иначе мосты не подключаются.'}"/>
+                                                    <StackPanel Visibility="{Binding IngressIsProxy, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="{loc:Loc 'Прокси входа (SOCKS5)'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,6,0,4"/>
+                                                        <TextBox Text="{Binding MasqueIngressProxy, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                                 HorizontalAlignment="Left" MinWidth="240"
+                                                                 ToolTip="{loc:Loc 'Адрес и порт SOCKS5, например 127.0.0.1:10808'}"/>
+                                                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                                   Text="{loc:Loc 'Например: 127.0.0.1:10808. С логином — socks5://логин:пароль@адрес:порт.'}"/>
+                                                    </StackPanel>
+
+                                                    <StackPanel Visibility="{Binding IngressIsTor, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="{loc:Loc 'Страна выхода Tor'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,6,0,6"/>
+                                                        <ItemsControl ItemsSource="{Binding TorCountries}" ItemTemplate="{StaticResource CountryChipTemplate}" Focusable="False">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                        </ItemsControl>
+
+                                                        <!-- Мосты. Пустое поле — программа подбирает их сама
+                                                             (BridgePool); строка ниже говорит, что подобрано. -->
+                                                        <TextBlock Text="{loc:Loc 'Мосты'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,10,0,4"/>
+                                                        <Border Background="#1FFFFFFF" CornerRadius="12" Padding="12,9" Margin="0,0,0,8"
+                                                                Visibility="{Binding PicksBridges, Converter={StaticResource BoolToVis}}">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding AutoBridgesLine}" Style="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap"/>
+                                                                <Button Content="{loc:Loc 'Подобрать заново'}" Command="{Binding ForgetAutoBridgesCommand}"
+                                                                        Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                                                        Visibility="{Binding HasAutoBridges, Converter={StaticResource BoolToVis}}"
+                                                                        ToolTip="{loc:Loc 'Забыть подобранные мосты: при следующем подключении программа возьмёт свежие'}"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <TextBlock Text="{loc:Loc 'Свои мосты, по одному в строке — необязательно'}" Style="{StaticResource Muted}" FontSize="11" Margin="0,0,0,4"/>
+                                                        <TextBox Text="{Binding MasqueTorBridges, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="96"
+                                                                 VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                                                                 ToolTip="{loc:Loc 'Строки вида webtunnel …, obfs4 … или адрес:порт отпечаток — обычное реле'}"/>
+                                                        <WrapPanel Margin="0,8,0,0">
+                                                            <Button Content="{loc:Loc 'Получить мосты'}" Command="{Binding FetchBridgesCommand}"
+                                                                    Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                                    ToolTip="{loc:Loc 'Спросить мосты у Tor Project и найти обычные реле, до которых отсюда есть связь'}"/>
+                                                            <Button Content="{loc:Loc 'Проверить скорость'}" Command="{Binding TestBridgesCommand}"
+                                                                    Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                                    ToolTip="{loc:Loc 'Поднять каждый мост по очереди и замерить. Цепочка при этом должна быть выключена.'}"/>
+                                                        </WrapPanel>
+                                                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
+                                                                   Visibility="{Binding HasBridgeStatus, Converter={StaticResource BoolToVis}}"
+                                                                   Text="{Binding BridgeStatus}"/>
+                                                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                                   Text="{loc:Loc 'Свои строки выдаёт бот @GetBridgesBot. С ними программа мосты не подбирает и берёт только ваши.'}"/>
+
+                                                        <!-- Закрепление выхода. Главное здесь не скорость, а то,
+                                                             что адрес перестаёт меняться при каждом
+                                                             переподключении. -->
+                                                        <TextBlock Text="{loc:Loc 'Выходной узел'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,14,0,4"/>
+                                                        <WrapPanel>
+                                                            <Button Content="{loc:Loc 'Подобрать выход'}" Command="{Binding PickExitCommand}"
+                                                                    Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                                    ToolTip="{loc:Loc 'Замерить самые быстрые узлы выбранной страны и закрепить лучший. Цепочка при этом должна быть выключена.'}"/>
+                                                            <Button Content="{loc:Loc 'Снять закрепление'}" Command="{Binding ClearExitCommand}"
+                                                                    Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                                    Visibility="{Binding HasPinnedExit, Converter={StaticResource BoolToVis}}"
+                                                                    ToolTip="{loc:Loc 'Вернуться к любому узлу в выбранной стране'}"/>
+                                                        </WrapPanel>
+                                                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,2,0,0"
+                                                                   Visibility="{Binding HasPinnedExit, Converter={StaticResource BoolToVis}}"
+                                                                   Text="{Binding PinnedExitLine}"/>
+                                                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                                   Text="{loc:Loc 'После подключения программа закрепляет выход сама — тот, через который прошла: адрес для сервисов перестаёт меняться, а соединений с Cloudflare становится два вместо одного. «Подобрать выход» ищет самый быстрый.'}"/>
+                                                    </StackPanel>
+
+                                                    <Button Content="{loc:Loc 'Пройти настройку заново'}" Command="{Binding HmsWizardRestartCommand}"
+                                                            Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,14,0,0"
+                                                            ToolTip="{loc:Loc 'Открыть мастер с первого шага. Цепочка при этом должна быть выключена.'}"/>
                                                 </StackPanel>
-
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
@@ -1667,23 +1870,54 @@
                                         <Border Style="{StaticResource Card}" Padding="18">
                                             <StackPanel>
                                                 <TextBlock Text="{loc:Loc 'Что идёт этим путём'}" Style="{StaticResource H2}" Margin="0,0,0,10"/>
-                                                <CheckBox Content="{loc:Loc 'Вести эти сайты через цепочку'}"
-                                                          IsChecked="{Binding MasqueAiRouting, Mode=TwoWay}"
-                                                          Style="{StaticResource ToggleSwitch}"
-                                                          ToolTip="{loc:Loc 'Правило в настройках Windows: эти сайты — через выбранный вход, остальные — мимо него'}"/>
+                                                <!-- Только список или весь трафик. Одно правило Windows на двоих с
+                                                     «весь трафик» WARP — поэтому включение здесь выключает тот. -->
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <RadioButton Style="{StaticResource ChipButton}" GroupName="HmsRoute" Margin="0,0,0,6"
+                                                                 Content="{loc:Loc 'Только список'}" IsChecked="{Binding HmsRouteListOnly, Mode=TwoWay}"
+                                                                 ToolTip="{loc:Loc 'Через цепочку — только сайты из списка'}"/>
+                                                    <RadioButton Style="{StaticResource ChipButton}" GroupName="HmsRoute" Margin="0,0,0,6"
+                                                                 Content="{loc:Loc 'Весь трафик'}" IsChecked="{Binding HmsRouteAll, Mode=TwoWay}"
+                                                                 ToolTip="{loc:Loc 'Через цепочку — всё, кроме локальной сети, исключений и запросов самой программы'}"/>
+                                                </WrapPanel>
+                                                <StackPanel Visibility="{Binding HmsRouteListOnly, Converter={StaticResource BoolToVis}}">
+                                                    <CheckBox Content="{loc:Loc 'Вести эти сайты через цепочку'}"
+                                                              IsChecked="{Binding MasqueAiRouting, Mode=TwoWay}"
+                                                              Style="{StaticResource ToggleSwitch}"
+                                                              ToolTip="{loc:Loc 'Правило в настройках Windows: эти сайты — через выбранный вход, остальные — мимо него'}"/>
+                                                </StackPanel>
+                                                <StackPanel Visibility="{Binding HmsRouteAll, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5"
+                                                               Text="{loc:Loc 'Пока цепочка включена, через неё идёт всё, что слушается настройки Windows. Мимо — локальная сеть (роутер, принтер), исключения ниже и запросы самой программы. Через Tor это 2–6 Мбит/с: видео и загрузки заметно замедлятся.'}"/>
+                                                    <CheckBox Content="{loc:Loc 'Не выпускать напрямую'}" Margin="0,10,0,0"
+                                                              IsChecked="{Binding HmsRouteAllStrict, Mode=TwoWay}"
+                                                              Style="{StaticResource ToggleSwitch}"
+                                                              ToolTip="{loc:Loc 'Если цепочка оборвётся, ничего не уйдёт с вашего адреса'}"/>
+                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                               Text="{loc:Loc 'Выключено — если цепочка оборвётся, браузер сможет уйти напрямую и интернет не пропадёт; сайты из списка напрямую не уходят никогда. Включено — оборвётся цепочка, и не откроется ничего, пока она не вернётся.'}"/>
+                                                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0"
+                                                               Text="{loc:Loc '«Весь трафик» на вкладке WARP при этом выключается: Windows держит одно правило.'}"/>
+                                                </StackPanel>
                                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
-                                                           Text="{loc:Loc 'Правило подхватывают Chrome, Edge, Brave и программы на их основе — на них и проверено; Firefox не проверялся. В комплекте — сайты ИИ, потому что именно они отказывают по стране, но список ваш: пишите что угодно.'}"/>
-                                                <TextBlock Text="{loc:Loc 'Список сайтов, по одному в строке'}" Style="{StaticResource Muted}" FontSize="11.5" Margin="0,12,0,4"/>
-                                                <TextBox Text="{Binding MasqueAiDomainsText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                         AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="120" MaxHeight="180"
-                                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                                         FontFamily="{StaticResource MonoFont}" FontSize="11.5"
-                                                         ToolTip="{loc:Loc 'Домен и всё, что под ним: openai.com покрывает и api.openai.com'}"/>
-                                                <Button Content="{loc:Loc 'Вернуть список по умолчанию'}" Command="{Binding ResetAiDomainsCommand}"
-                                                        Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="0,8,0,0"
-                                                        ToolTip="{loc:Loc 'Заменить список тем, что идёт в комплекте'}"/>
+                                                           Text="{loc:Loc 'Работает в Chrome, Edge, Brave и браузерах на их основе, и в программах, которые слушают настройку Windows. Firefox и большинство игр её не читают.'}"/>
+                                                <!-- The list itself lives on the Хостлисты tab (lists/hms.txt); here, what is
+                                                     in it, how much more fits, and the way there. -->
+                                                <Border Background="#1FFFFFFF" CornerRadius="12" Padding="12,9" Margin="0,12,0,0">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding HmsListSummary}" FontSize="12" TextWrapping="Wrap"/>
+                                                        <TextBlock Text="{Binding HmsListRoomLine}" Style="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <WrapPanel Margin="0,8,0,0">
+                                                    <Button Content="{loc:Loc 'Изменить список'}" Command="{Binding GoToHmsListCommand}"
+                                                            Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                            ToolTip="{loc:Loc 'Открыть список на вкладке «Хостлисты»'}"/>
+                                                    <Button Content="{loc:Loc 'Вернуть список по умолчанию'}" Command="{Binding ResetAiDomainsCommand}"
+                                                            Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+                                                            ToolTip="{loc:Loc 'Заменить список тем, что идёт в комплекте'}"/>
+                                                </WrapPanel>
                                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,10,0,0"
-                                                           Text="{loc:Loc 'Пока цепочка включена, эти сайты идут только через неё: оборвётся вход — они перестанут открываться, а не уйдут с вашего адреса. Выключите цепочку — правило снимется, и они пойдут как обычно, с вашего адреса: в аккаунт, привязанный к другой стране, тогда лучше не заходить.'}"/>
+                                                           Text="{loc:Loc 'Пока цепочка включена, эти сайты идут только через неё. Оборвётся вход — они не откроются, но и с вашего адреса не уйдут. Выключите цепочку — пойдут как обычно, с вашего адреса.'}"/>
 
                                                 <!-- Исключения. Нужны ровно для поддоменов: список выше ловит
                                                      по суффиксу, поэтому cdn.grok.com иначе из цепочки не
@@ -1696,16 +1930,16 @@
                                                          FontFamily="{StaticResource MonoFont}" FontSize="11.5"
                                                          ToolTip="{loc:Loc 'Эти имена идут мимо цепочки, даже если список выше их покрывает'}"/>
                                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"
-                                                           Text="{loc:Loc 'Сюда — адреса, с которых грузятся только картинки и скрипты. Замерено: страница grok.com делает 219 запросов, и 188 из них — на cdn.grok.com, где стране взяться неоткуда. Перечисленное здесь идёт мимо цепочки, как обычно; сам сайт остаётся в ней.'}"/>
+                                                           Text="{loc:Loc 'Для адресов, откуда грузятся только картинки и скрипты. Замерено: из 219 запросов страницы grok.com 188 идут на cdn.grok.com. Сам сайт остаётся в цепочке.'}"/>
                                             </StackPanel>
                                         </Border>
-
                                     </StackPanel>
                                 </Grid>
 
                                 <!-- The chain itself, link by link, built from the live settings: pick
                                      «Напрямую» and it loses its middle, which is the honest way to say that
-                                     this entrance changes no country. -->
+                                     this entrance changes no country. Beside the wizard too, where it
+                                     redraws with every answer. -->
                                 <StackPanel Grid.Column="2" ctl:SidePanel.IsSide="True" VerticalAlignment="Top">
                                     <Border Style="{StaticResource Card}" Padding="18">
                                         <StackPanel>
@@ -1715,9 +1949,9 @@
                                             <Border Background="#1FFFFFFF" CornerRadius="12" Padding="12,9" Margin="0,2,0,0">
                                                 <StackPanel>
                                                     <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5"
-                                                               Text="{loc:Loc 'Замерено: страну выхода Cloudflare выбирает по тому, откуда к нему пришли, — устройство и ключи при этом те же. Поэтому всё решает вход. Один Tor без Cloudflare так не сработает: его выходные адреса сервисы знают и режут сами.'}"/>
+                                                               Text="{loc:Loc 'Замерено: страну выхода Cloudflare выбирает по тому, откуда к нему пришли. Поэтому всё решает вход. Один Tor без Cloudflare не поможет: его выходы сервисы знают и режут.'}"/>
                                                     <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5" Margin="0,6,0,0"
-                                                               Text="{loc:Loc 'Длинным путём идут только сайты из списка. Всё остальное — видео, игры, загрузки — идёт как обычно, на полной скорости.'}"/>
+                                                               Text="{Binding ChainRouteNote}"/>
                                                 </StackPanel>
                                             </Border>
                                         </StackPanel>
@@ -1726,9 +1960,9 @@
                                         <StackPanel>
                                             <TextBlock Text="{loc:Loc 'Чего это не делает'}" Style="{StaticResource H2}" Margin="0,0,0,10"/>
                                             <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5"
-                                                       Text="{loc:Loc 'Не страхует аккаунт. Правила сервисов никто не отменял, регистрация в Claude просит телефон поддерживаемой страны, а за резкую смену страны аккаунт могут проверить. Смена адреса решает «не пускают», а не «разрешено ли».'}"/>
+                                                       Text="{loc:Loc 'Не страхует аккаунт. Правила сервисов действуют, регистрация в Claude просит телефон поддерживаемой страны, а за резкую смену страны аккаунт могут проверить.'}"/>
                                             <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" FontSize="11.5" Margin="0,8,0,0"
-                                                       Text="{loc:Loc 'И не делает быстро. Через Tor замерено 2–6 Мбит/с и задержка около секунды: для переписки нормально, для файлов заметно. Поэтому список и держат коротким.'}"/>
+                                                       Text="{loc:Loc 'И не делает быстро. Через Tor — 2–6 Мбит/с и около секунды задержки: для переписки хватает, для файлов медленно.'}"/>
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>

@@ -2,6 +2,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Zapret2UI.Services.Platform;
@@ -93,6 +94,12 @@ public partial class MainWindow : Window
         if (e.Action == NotifyCollectionChangedAction.Add && _vm.ProxyLogLines.Count > 0)
             ProxyLogList.ScrollIntoView(_vm.ProxyLogLines[^1]);
     }
+
+    /// <summary>A click on the engine lists brings the editor back to them from the HMS list. On the
+    /// PREVIEW event, because clicking the row that is already selected changes no selection — and that
+    /// row is exactly the one a user clicks to get back to it.</summary>
+    private void EngineLists_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        _vm.IsEditingHmsList = false;
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

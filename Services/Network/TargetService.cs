@@ -34,7 +34,8 @@ public sealed class TargetService
     public TargetService()
     {
         AppPaths.EnsureCreated();
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
+        // Not through Windows' proxy setting, which may be this app's own tunnel (see DohHttp.Create).
+        _http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(25) };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Zapret2UI", "1.0"));
     }
 

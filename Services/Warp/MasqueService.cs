@@ -30,10 +30,14 @@ public enum MasqueEntranceKind
 /// <param name="Kind">Direct, the user's proxy, or Tor.</param>
 /// <param name="Proxy">SOCKS5 address for <see cref="MasqueEntranceKind.Proxy"/>.</param>
 /// <param name="Country">Two-letter country for <see cref="MasqueEntranceKind.Tor"/>.</param>
-/// <param name="Bridges">Bridge lines for Tor; empty falls back to the ones inside the bundle.</param>
+/// <param name="Bridges">The user's own bridge lines for Tor. Empty means the chain picks its own (see
+/// <see cref="BridgePool"/>).</param>
+/// <param name="Exit">The pinned exit address, empty for any node in the country.</param>
+/// <param name="Remembered">The bridges the chain picked and saw answer last time — used only while
+/// <paramref name="Bridges"/> is empty.</param>
 public readonly record struct MasqueEntrance(
     MasqueEntranceKind Kind, string Proxy = "", string Country = "", string Bridges = "",
-    string Exit = "")
+    string Exit = "", string Remembered = "")
 {
     /// <summary>The way every earlier version connected, and still the default.</summary>
     public static MasqueEntrance Straight { get; } = new(MasqueEntranceKind.Direct);
@@ -48,6 +52,29 @@ public readonly record struct MasqueEntrance(
 
     /// <summary>The one exit address the user pinned, empty when any node in the country will do.</summary>
     internal string ExitText => Exit ?? "";
+
+    internal string RememberedText => Remembered ?? "";
+
+    /// <summary>True when the bridges are the chain's to pick: the user has not pasted any.</summary>
+    internal bool PicksBridges => Kind == MasqueEntranceKind.Tor && TorRuntime.ParseBridges(BridgesText).Count == 0;
+}
+
+/// <summary>The part of a chain connection under way, for the step-by-step status on the HMS tab. The
+/// order is the order they happen in; a sweep that tries the next transport goes back a stage, and the
+/// rows after it go back to waiting.</summary>
+public enum ChainStage
+{
+    /// <summary>Tor being downloaded or bootstrapped.</summary>
+    Tor,
+
+    /// <summary>The entrance asked where it comes out — Tor or the user's own proxy.</summary>
+    Entrance,
+
+    /// <summary>MASQUE dialled through the entrance and asked to carry a request.</summary>
+    Cloudflare,
+
+    /// <summary>Cloudflare answered; the exit country is being checked and the sessions opened.</summary>
+    Exit,
 }
 
 /// <summary>
@@ -121,6 +148,10 @@ public sealed class MasqueService : IDisposable
     /// bootstrap are both long enough that silence reads as a hang.</summary>
     public event Action<string>? Status;
 
+    /// <summary>Raised as a connection through an entrance moves on to its next part. Never raised for a
+    /// direct connection: there it is one step, and the status line says everything.</summary>
+    public event Action<ChainStage>? Stage;
+
     private void Log(string line) => LogLine?.Invoke(line);
 
     /// <summary>True once a device is enrolled and its config is on disk.</summary>
@@ -140,6 +171,19 @@ public sealed class MasqueService : IDisposable
     /// country follows the ingress country, so «вход DE → выход DE» is the feature working and
     /// «вход DE → выход RU» is it failing, and both look identical if only the exit is shown.</summary>
     internal string LastIngressLocation { get; private set; } = "";
+
+    /// <summary>The address the entrance came out at, as Cloudflare saw it — for Tor, the exit relay's
+    /// address, which is what the chain can pin next time.</summary>
+    internal string LastIngressIp { get; private set; } = "";
+
+    /// <summary>The exit pin Tor actually runs with. Empty when none was asked for — or when the one asked
+    /// for carried nothing and Tor fell back to the whole country.</summary>
+    internal string ActiveTorPin => _tor.ActivePin;
+
+    /// <summary>The bridges that answered in the last Tor start the chain picked bridges for itself, best
+    /// first — what the caller should remember for next time. Empty when the user's own bridges were used
+    /// or nothing is known.</summary>
+    internal IReadOnlyList<string> LearnedBridges { get; private set; } = Array.Empty<string>();
 
     /// <summary>Where callers should point their applications while the proxy is up.</summary>
     public static string ProxyAddress(int port) =>
@@ -210,6 +254,7 @@ public sealed class MasqueService : IDisposable
         // answered through it do the others follow, and only then does anything listen on the port the
         // user points a browser at — so a route that does not work costs one start-up, not three, and
         // the public port never exists in a half-working state.
+        if (external) Stage?.Invoke(ChainStage.Cloudflare);
         int primary = FreeLoopbackPort();
         if (!_runtime.Start(primary, transport, out string error))
         {
@@ -223,7 +268,27 @@ public sealed class MasqueService : IDisposable
             return WarpResult.Fail(Loc.T("Клиент MASQUE запустился, но не начал принимать соединения."));
         }
 
-        var trace = await ReadTraceThroughProxyAsync(primary, ct).ConfigureAwait(false);
+        var trace = await ReadTraceThroughProxyAsync(primary, ct, slow: external).ConfigureAwait(false);
+
+        if (entrance.Kind == MasqueEntranceKind.Tor)
+        {
+            WarpTrace.Result? seen = await ResolveTorIngressAsync().ConfigureAwait(false);
+            if (seen is { } s) ingress = s.Location;
+            else if (trace is null)
+            {
+                // Neither request got through, and the one that did not involve Cloudflare at all is the
+                // one that says where the fault is. Another transport cannot mend Tor, so the sweep stops.
+                // Said in Tor's terms: «проверьте, что клиент запущен» is advice about the user's VLESS
+                // client, and read under a Tor this app started itself it sends them looking for a program
+                // they never ran.
+                _entranceFailed = true;
+                StopParts();
+                return WarpResult.Fail(Loc.T(
+                    "Tor подключился, но запрос через него не дошёл до Cloudflare. Включите цепочку ещё "
+                    + "раз — Tor соберёт новый маршрут."));
+            }
+        }
+
         if (trace is not { } t)
         {
             // With a proxy in the way, the relay usually knows exactly which leg broke, and its answer is
@@ -237,6 +302,8 @@ public sealed class MasqueService : IDisposable
                 "Прокси запущен, но Cloudflare через него не отвечает — соединение MASQUE не "
                 + "установилось ({0}).", transport.Describe()) + why);
         }
+
+        if (external) Stage?.Invoke(ChainStage.Exit);
 
         if (!t.InsideWarp)
         {
@@ -283,12 +350,15 @@ public sealed class MasqueService : IDisposable
         MasqueEntrance inForce = entrance.Kind == MasqueEntranceKind.Tor
             ? entrance with { Exit = _tor.ActivePin }
             : entrance;
+        // Side by side, not one after another: each session is its own MASQUE handshake (and, through
+        // Tor, its own circuit), and nothing about one waits on another. In turn they cost a handshake
+        // each — seconds directly, ten and more through Tor.
         int want = SessionsFor(inForce, sessions);
-        for (int i = 1; i < want; i++)
-        {
-            int extra = await AddSessionAsync(transport, ct).ConfigureAwait(false);
+        var adding = Enumerable.Range(1, Math.Max(0, want - 1))
+                               .Select(_ => AddSessionAsync(transport, external, ct))
+                               .ToList();
+        foreach (int extra in await Task.WhenAll(adding).ConfigureAwait(false))
             if (extra > 0) ports.Add(extra);
-        }
 
         if (!_balancer.Start(listenPort, ports, out string spread))
         {
@@ -336,7 +406,7 @@ public sealed class MasqueService : IDisposable
     /// join is a little less speed, never a failure to report. It is still checked against Cloudflare
     /// rather than merely started, because a session that listens but carries nothing would take its
     /// share of the browser's connections and fail every one of them.</para></summary>
-    private async Task<int> AddSessionAsync(MasqueTransport transport, CancellationToken ct)
+    private async Task<int> AddSessionAsync(MasqueTransport transport, bool slow, CancellationToken ct)
     {
         var session = new MasqueRuntime();
         int port = FreeLoopbackPort();
@@ -351,7 +421,7 @@ public sealed class MasqueService : IDisposable
         _extra.Add(session);   // registered before the checks, so a failure is still stopped by StopParts
 
         if (!await session.WaitUntilListeningAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false) ||
-            await ReadTraceThroughProxyAsync(port, ct).ConfigureAwait(false) is not { InsideWarp: true })
+            await ReadTraceThroughProxyAsync(port, ct, slow).ConfigureAwait(false) is not { InsideWarp: true })
         {
             Log(Loc.T("[masque] дополнительное соединение не дошло до Cloudflare — дальше без него"));
             session.Stop();
@@ -392,19 +462,8 @@ public sealed class MasqueService : IDisposable
             // blocked on the very networks this feature is for — so it is fetched THROUGH WARP, dialled
             // directly. Downloading it before WARP is up, from a site that refuses to answer, is the
             // deadlock this avoids: no Tor without the download, no download without a way out.
-            if (!TorRuntime.IsInstalled)
-            {
-                WarpResult fetched = await FetchTorThroughWarpAsync(listenPort, transport, ct)
-                                           .ConfigureAwait(false);
-                if (!fetched.Ok) return (fetched, transport, "");
-            }
-
-            // A no-op when Tor is already up with these very options — which matters because the
-            // transport sweep calls this once per attempt, and re-bootstrapping Tor for each of them
-            // would turn seconds into minutes.
-            WarpResult tor = await _tor.StartAsync(entrance.CountryText, entrance.BridgesText, "",
-                                                   entrance.ExitText, ct)
-                                       .ConfigureAwait(false);
+            Stage?.Invoke(ChainStage.Tor);
+            WarpResult tor = await StartTorAsync(entrance, listenPort, transport, ct).ConfigureAwait(false);
             if (!tor.Ok) return (tor, transport, "");
             upstreamProxy = MasqueRuntime.BindAddress + ":"
                 + _tor.SocksPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -413,12 +472,36 @@ public sealed class MasqueService : IDisposable
         if (!ProxyEndpoint.TryParse(upstreamProxy, out ProxyEndpoint proxy, out string problem))
             return (WarpResult.Fail(problem), transport, "");
 
-        // Asked before anything is started: a proxy client that is closed is the likeliest thing to be
-        // wrong here, and the answer also tells us where the entrance comes out.
-        if (await ReadTraceAsync(SocksProxy(proxy), ct).ConfigureAwait(false) is not { } seen)
+        Stage?.Invoke(ChainStage.Entrance);
+        string location = "";
+        if (entrance.Kind == MasqueEntranceKind.Tor)
+        {
+            // NOT awaited here. The question «does Tor carry anything, and where does it come out» needs a
+            // circuit built, ~10 s on a fresh Tor (measured, Phase 0) — and so does the MASQUE connection
+            // that follows. Asked side by side, the two circuits are built at once instead of one after the
+            // other; the answer is collected after the WARP trace, where it is long since in (see
+            // ResolveTorIngressAsync). Asked once per Tor run: the transport sweep would otherwise repeat it.
+            if (_torIngressPort != _tor.SocksPort || _torIngress is null)
+            {
+                _torIngressPort = _tor.SocksPort;
+                _torIngress = ReadTraceAsync(SocksProxy(proxy), ct, slow: true);
+            }
+        }
+        // The user's own proxy is still asked first: a client that is closed is the likeliest thing to be
+        // wrong there, it refuses on loopback at once, and finding out after the MASQUE start would bury
+        // that under a vaguer error.
+        else if (await ReadTraceAsync(SocksProxy(proxy), ct, slow: true).ConfigureAwait(false) is { } seen)
+        {
+            location = seen.Location;
+            LastIngressIp = seen.Ip;
+            Log(Loc.T("[masque] вход через {0}: адрес {1} ({2})", proxy, seen.Ip, Describe(seen.Location)));
+        }
+        else
+        {
             return (WarpResult.Fail(Loc.T(
-                "Прокси {0} не отвечает. Проверьте, что клиент запущен и этот порт — его порт SOCKS5.",
-                proxy)), transport, "");
+                "Прокси {0} не отвечает. Проверьте, что клиент запущен и этот порт — его порт SOCKS5.", proxy)),
+                transport, "");
+        }
 
         string target = MasqueRuntime.RegisteredEndpoint(http2: true);
         if (target.Length == 0)
@@ -433,8 +516,7 @@ public sealed class MasqueService : IDisposable
             return (WarpResult.Fail(Loc.T("Не удалось открыть переходник к прокси: {0}", error)),
                     transport, "");
 
-        Log(Loc.T("[masque] вход через {0}: адрес {1} ({2}); дальше Cloudflare {3}:{4}",
-                  proxy, seen.Ip, Describe(seen.Location), target, transport.ConnectPort));
+        Log(Loc.T("[masque] дальше Cloudflare {0}:{1} через {2}", target, transport.ConnectPort, proxy));
 
         // SOCKS5 CONNECT is a TCP tunnel, so MASQUE has to take its HTTP/2 transport — QUIC cannot be
         // carried this way at all. IPv6 goes with it: the entry point is now loopback.
@@ -445,54 +527,201 @@ public sealed class MasqueService : IDisposable
             Endpoint = MasqueRuntime.BindAddress,
             ConnectPort = _relay.Port,
         };
-        return (WarpResult.Success(""), routed, seen.Location);
+        return (WarpResult.Success(""), routed, location);
+    }
+
+    /// <summary>The Tor entrance's own trace, asked in parallel with the MASQUE start (see
+    /// <see cref="PrepareIngressAsync"/>), and the Tor run it belongs to.</summary>
+    private Task<WarpTrace.Result?>? _torIngress;
+    private int _torIngressPort;
+
+    /// <summary>Collect the Tor entrance's trace. Null when it carried nothing — which, with the WARP
+    /// trace also failed, means the fault is Tor's and not Cloudflare's.</summary>
+    private async Task<WarpTrace.Result?> ResolveTorIngressAsync()
+    {
+        if (_torIngress is not { } pending) return null;
+        WarpTrace.Result? seen = await pending.ConfigureAwait(false);
+        if (seen is { } s)
+        {
+            LastIngressIp = s.Ip;
+            Log(Loc.T("[masque] вход через Tor: адрес {0} ({1})", s.Ip, Describe(s.Location)));
+        }
+        else
+        {
+            _torIngress = null;     // a failed answer is not kept: the next attempt asks again
+        }
+        return seen;
     }
 
     private static string Describe(string location) => location.Length > 0 ? location : Loc.T("страна неизвестна");
 
-    /// <summary>Get the Tor bundle onto the disk on a network that blocks the site it comes from.
+    /// <summary>The bridge set the running Tor was started with when the chain picked it, so the next
+    /// attempt of the same connection reuses that Tor instead of picking — and fetching — again. Null
+    /// when there is none; EMPTY is a real set — the fetch failed and Tor runs on its bundle's bridges —
+    /// and has to be reused like any other, or each transport the sweep tries would fetch and restart
+    /// Tor once more.</summary>
+    private string? _pickedBridges;
+
+    /// <summary>Bring Tor up for the chain: with the user's own bridges when they gave some, otherwise
+    /// with bridges picked here.
+    ///
+    /// <para><b>Picking.</b> The bridges that answered last time go first. With fewer than two of those,
+    /// fresh ones are fetched — from the Tor Project's distributor, plus a couple of ordinary relays — and
+    /// put behind them. Tor tries the whole set at once, and the ones it reached are what the caller
+    /// remembers (<see cref="LearnedBridges"/>). If the remembered ones alone did not get Tor up, fresh
+    /// ones are fetched and tried once more, without them — the «refresh on failure» that used to be the
+    /// user's job, with a button and a Telegram bot.</para></summary>
+    private async Task<WarpResult> StartTorAsync(MasqueEntrance entrance, int listenPort,
+                                                 MasqueTransport transport, CancellationToken ct)
+    {
+        LearnedBridges = Array.Empty<string>();
+
+        if (!entrance.PicksBridges)
+        {
+            if (!TorRuntime.IsInstalled)
+            {
+                var (got, _, _) = await FetchThroughWarpAsync(listenPort, transport, tor: true, bridges: false, ct)
+                                      .ConfigureAwait(false);
+                if (!got.Ok) return got;
+            }
+            // A no-op when Tor is already up with these very options — which matters because the
+            // transport sweep calls this once per attempt, and re-bootstrapping Tor for each of them
+            // would turn seconds into minutes.
+            return await _tor.StartAsync(entrance.CountryText, entrance.BridgesText, "", entrance.ExitText, ct)
+                             .ConfigureAwait(false);
+        }
+
+        // The same reasoning for a set picked here: the next transport attempt reuses the running Tor.
+        if (_tor.IsRunning && _pickedBridges is { } running)
+            return await LaunchPickedAsync(entrance, running, ct).ConfigureAwait(false);
+
+        List<string> remembered = TorRuntime.ParseBridges(entrance.RememberedText);
+        bool topUp = remembered.Count < BridgePool.TopUpBelow;
+
+        var fresh = new List<string>();
+        var relays = new List<string>();
+        if (!TorRuntime.IsInstalled || topUp)
+        {
+            var (got, bridges, found) = await FetchThroughWarpAsync(
+                listenPort, transport, tor: !TorRuntime.IsInstalled, bridges: topUp, ct).ConfigureAwait(false);
+            if (!got.Ok) return got;
+            fresh = bridges;
+            relays = found;
+        }
+
+        List<string> set = BridgePool.Compose(remembered, fresh, relays);
+        Log(set.Count > 0
+            ? Loc.T("[мосты] в работе {0}: сохранённых {1}, свежих {2}", set.Count, remembered.Count,
+                    set.Count - Math.Min(remembered.Count, set.Count))
+            : Loc.T("[мосты] получить не удалось — Tor берёт мосты из своего комплекта"));
+
+        WarpResult tor = await LaunchPickedAsync(entrance, string.Join("\n", set), ct).ConfigureAwait(false);
+        if (tor.Ok || topUp) return tor.Ok ? tor : PickedFailure(tor);
+
+        // The remembered bridges alone did not answer. Fresh ones, without them, once.
+        Log(Loc.T("[мосты] сохранённые не ответили — запрашиваются свежие"));
+        Status?.Invoke(Loc.T("Сохранённые мосты не ответили — запрашиваются свежие…"));
+        var (again, more, moreRelays) = await FetchThroughWarpAsync(listenPort, transport, tor: false,
+                                                                    bridges: true, ct).ConfigureAwait(false);
+        var dead = new HashSet<string>(remembered.Select(BridgePool.Fingerprint), StringComparer.OrdinalIgnoreCase);
+        List<string> retry = BridgePool.Compose(Array.Empty<string>(),
+                                                more.Where(b => !dead.Contains(BridgePool.Fingerprint(b))),
+                                                moreRelays);
+        if (!again.Ok || retry.Count == 0) return PickedFailure(tor);
+
+        tor = await LaunchPickedAsync(entrance, string.Join("\n", retry), ct).ConfigureAwait(false);
+        return tor.Ok ? tor : PickedFailure(tor);
+    }
+
+    private async Task<WarpResult> LaunchPickedAsync(MasqueEntrance entrance, string bridges, CancellationToken ct)
+    {
+        _pickedBridges = bridges;
+        WarpResult tor = await _tor.StartAsync(entrance.CountryText, bridges, "", entrance.ExitText, ct)
+                                   .ConfigureAwait(false);
+        if (tor.Ok) LearnedBridges = _tor.AnsweredBridges;
+        else _pickedBridges = null;
+        return tor;
+    }
+
+    /// <summary>What to say when Tor would not come up on bridges picked here. Tor's own message sends the
+    /// user to «Получить мосты», which is exactly what was just done for them — so a failed bootstrap gets
+    /// the two things still left to try. Anything else (a torrc that would not write) is passed on.</summary>
+    private WarpResult PickedFailure(WarpResult tor) => _tor.BootstrapFailed
+        ? WarpResult.Fail(Loc.T(
+            "Tor не подключился ни через один из подобранных мостов. Проверьте, что обход на «Главной» "
+            + "работает, или вставьте свои мосты в «Дополнительно» — их выдаёт бот @GetBridgesBot "
+            + "(команда /webtunnel)."))
+        : tor;
+
+    /// <summary>Fetch what the chain needs from sites that are blocked on the networks it is for: the Tor
+    /// bundle, fresh bridges, or both.
     ///
     /// <para>WARP is raised the ordinary way first — dialled directly, which is the one path proven to
-    /// work from a censored Russian ISP once the bypass is running — and the bundle is pulled through
-    /// that tunnel: to Cloudflare it is an ordinary request, and the name is resolved at the far end
-    /// where nobody is filtering it. The tunnel is then dropped, because the connection the user
-    /// actually asked for has to be dialled through Tor instead.</para>
+    /// work from a censored Russian ISP once the bypass is running — and everything is pulled through that
+    /// tunnel: to Cloudflare it is an ordinary request, and the name is resolved at the far end where
+    /// nobody is filtering it. The tunnel is then dropped, because the connection the user actually asked
+    /// for has to be dialled through Tor instead. One tunnel for both: raising it is the slow part.</para>
     ///
-    /// <para>If WARP itself will not come up, the plain download is still attempted: on an uncensored
-    /// network it simply works, and there the whole detour would be a waste.</para></summary>
-    private async Task<WarpResult> FetchTorThroughWarpAsync(int listenPort, MasqueTransport transport,
-                                                           CancellationToken ct)
+    /// <para>If WARP itself will not come up, the plain way is still tried: on an uncensored network it
+    /// simply works, and there the whole detour would be a waste.</para></summary>
+    private async Task<(WarpResult Tor, List<string> Bridges, List<string> Relays)> FetchThroughWarpAsync(
+        int listenPort, MasqueTransport transport, bool tor, bool bridges, CancellationToken ct)
     {
-        Status?.Invoke(Loc.T("Tor ещё не скачан — сначала запускается WARP, Tor скачается через него…"));
-        Log(Loc.T("[tor] бандла нет: WARP запускается напрямую, чтобы скачать Tor через него"));
+        // Asked directly, before WARP is up: the distributor picks bridges for the country it is told,
+        // and through WARP the guess would be Cloudflare's country instead of the user's.
+        string country = bridges ? await BridgeDirectory.DetectCountryAsync(ct).ConfigureAwait(false) : "";
 
-        // One session: this proxy exists to pull a 22 MB file down a single connection, and two more
-        // would be started, proved and thrown away without ever carrying a byte.
+        Status?.Invoke(tor
+            ? Loc.T("Tor ещё не скачан — сначала запускается WARP, Tor скачается через него…")
+            : Loc.T("Запрос свежих мостов через WARP…"));
+        Log(tor
+            ? Loc.T("[tor] бандла нет: WARP запускается напрямую, чтобы скачать Tor через него")
+            : Loc.T("[мосты] WARP запускается напрямую, чтобы получить мосты через него"));
+
+        // One session: this proxy exists to pull a download or two down a single connection, and two
+        // more would be started, proved and thrown away without ever carrying a byte.
         WarpResult direct = await StartAsync(listenPort, transport, MasqueEntrance.Straight, 1, ct)
                                   .ConfigureAwait(false);
-        if (direct.Ok)
+        string through = direct.Ok ? ProxyAddress(listenPort) : "";
+        if (!direct.Ok)
+            Log(Loc.T("[tor] WARP напрямую не поднялся ({0}) — дальше обычным путём", direct.Message));
+
+        try
         {
-            WarpResult fetched = await _tor.EnsureReadyAsync(ProxyAddress(listenPort), ct)
-                                           .ConfigureAwait(false);
-            StopParts();
-            if (fetched.Ok) return fetched;
+            WarpResult got = WarpResult.Success("");
+            if (tor)
+            {
+                got = await _tor.EnsureReadyAsync(through, ct).ConfigureAwait(false);
+                if (!got.Ok && through.Length > 0)
+                {
+                    Log(Loc.T("[tor] через WARP скачать не вышло: {0}", got.Message));
+                    got = await _tor.EnsureReadyAsync("", ct).ConfigureAwait(false);
+                }
+                if (!got.Ok)
+                    return (WarpResult.Fail(Loc.T(
+                        "Не удалось получить Tor. Программа пробовала скачать его через WARP и напрямую — оба "
+                        + "раза мимо. Включите обход на «Главной»: без него не встаёт ни WARP, ни загрузка. "
+                        + "Подробности в журнале.")), new List<string>(), new List<string>());
+            }
 
-            Log(Loc.T("[tor] через WARP скачать не вышло: {0}", fetched.Message));
+            if (!bridges) return (got, new List<string>(), new List<string>());
+
+            var (asked, fresh) = await BridgeDirectory.FetchAsync(country, through, ct).ConfigureAwait(false);
+            Log(asked.Ok
+                ? Loc.T("[мосты] получено от Tor Project: {0}", fresh.Count)
+                : Loc.T("[мосты] {0}", asked.Message));
+
+            var (scan, relays) = await RelayScanner.FindAsync(BridgePool.Relays, through, ct).ConfigureAwait(false);
+            Log(scan.Ok
+                ? Loc.T("[мосты] обычных реле, ответивших отсюда: {0}", relays.Count)
+                : Loc.T("[мосты] {0}", scan.Message));
+
+            return (got, fresh, relays);
         }
-        else
+        finally
         {
             StopParts();
-            Log(Loc.T("[tor] WARP напрямую не поднялся ({0}) — Tor скачивается обычным путём",
-                      direct.Message));
         }
-
-        WarpResult plain = await _tor.EnsureReadyAsync("", ct).ConfigureAwait(false);
-        if (plain.Ok) return plain;
-
-        return WarpResult.Fail(Loc.T(
-            "Не удалось получить Tor. Программа пробовала скачать его через WARP и напрямую — оба раза "
-            + "мимо. Включите обход на «Главной»: без него не встаёт ни WARP, ни загрузка. Подробности "
-            + "в журнале."));
     }
 
     /// <summary>Every way worth trying to reach Cloudflare, best first.
@@ -527,6 +756,9 @@ public sealed class MasqueService : IDisposable
         CancellationToken ct = default)
     {
         WarpResult last = WarpResult.Fail(Loc.T("Не удалось подключиться."));
+        // What the entrance looked like last time is not what it looks like now: an address left over
+        // from a previous connection would be pinned as this one's exit.
+        LastIngressIp = "";
 
         foreach (var t in Sweep(preferHttp2, preferredPort, tcpOnly: entrance.IsExternal))
         {
@@ -552,6 +784,7 @@ public sealed class MasqueService : IDisposable
         bool anything = _runtime.IsRunning || _relay.IsRunning || _tor.IsRunning || _balancer.IsRunning;
         StopParts();
         _tor.Stop();
+        _torIngress = null;
         if (anything) Log(Loc.T("[masque] прокси остановлен"));
     }
 
@@ -607,12 +840,19 @@ public sealed class MasqueService : IDisposable
 
     /// <summary>Ask Cloudflare where it thinks we are, THROUGH the proxy — which is the only way the
     /// answer means anything. Null when nothing usable came back.</summary>
-    private static Task<WarpTrace.Result?> ReadTraceThroughProxyAsync(int port, CancellationToken ct) =>
-        ReadTraceAsync(new WebProxy($"socks5://{ProxyAddress(port)}"), ct);
+    private static Task<WarpTrace.Result?> ReadTraceThroughProxyAsync(int port, CancellationToken ct,
+                                                                     bool slow = false) =>
+        ReadTraceAsync(new WebProxy($"socks5://{ProxyAddress(port)}"), ct, slow);
 
     /// <summary>The same question asked down a chosen path: through a proxy, or — with null — down the
-    /// machine's ordinary route, which is how the user's own country is learned.</summary>
-    private static async Task<WarpTrace.Result?> ReadTraceAsync(WebProxy? proxy, CancellationToken ct)
+    /// machine's ordinary route, which is how the user's own country is learned.
+    ///
+    /// <para><paramref name="slow"/> for anything behind an entrance. MEASURED through Tor: the first
+    /// request on a fresh circuit took 9.8–10.1 s to connect, against a 10 s limit — so a working Tor was
+    /// reported as «прокси не отвечает» about half the time. The SOCKS reply only comes once the circuit
+    /// has reached the far end, and that wait counts as connecting.</para></summary>
+    private static async Task<WarpTrace.Result?> ReadTraceAsync(WebProxy? proxy, CancellationToken ct,
+                                                                bool slow = false)
     {
         try
         {
@@ -623,9 +863,9 @@ public sealed class MasqueService : IDisposable
                 // setting, and a direct probe that quietly went through it would answer the wrong
                 // question — twice, since the setting can point at the very tunnel being tested.
                 UseProxy = proxy is not null,
-                ConnectTimeout = TimeSpan.FromSeconds(10),
+                ConnectTimeout = TimeSpan.FromSeconds(slow ? 30 : 10),
             };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(slow ? 45 : 20) };
 
             // Addressed by IP so no DNS is involved, and 1.1.1.1 is Cloudflare's own resolver — its
             // certificate really does carry the address, so this stays a normally validated request.

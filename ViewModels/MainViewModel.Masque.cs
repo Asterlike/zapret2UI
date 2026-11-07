@@ -70,19 +70,16 @@ public partial class MainViewModel
         PickExitCommand = new RelayCommand(
             async _ => await PickExitAsync(), _ => !IsBridgeBusy && !IsChainOn);
         ClearExitCommand = new RelayCommand(_ => ClearPinnedExit(), _ => HasPinnedExit);
+        InitHmsCommands();
     }
 
-    /// <summary>Put the shipped list back — by forgetting the user's, not by copying today's defaults
-    /// into their settings, so the list keeps following the app.</summary>
+    /// <summary>Put the shipped list back, exceptions included, and mark it as the shipped one again so
+    /// it keeps following the app (see <see cref="Services.Infrastructure.AppSettings.HmsListSeeded"/>).</summary>
     private void ResetAiDomains()
     {
-        if (Settings.MasqueAiDomains.Length == 0 && Settings.MasqueAiBypass == AiDomains.BypassText) return;
-        Settings.MasqueAiDomains = "";
         Settings.MasqueAiBypass = AiDomains.BypassText;
-        _settingsSvc.Save();
-        OnPropertyChanged(nameof(MasqueAiDomainsText));
+        WriteHmsList(string.Join("\n", AiDomains.Default));
         OnPropertyChanged(nameof(MasqueAiBypassText));
-        SyncSystemProxy();
     }
 
     private void InitMasqueState()
@@ -90,6 +87,7 @@ public partial class MainViewModel
         MasqueStatus = IsMasqueRegistered
             ? Loc.T("Устройство готово. Включите прокси.")
             : Loc.T("Устройство ещё не создано.");
+        InitHmsState();
         NotifyMasqueState();
     }
 
@@ -164,6 +162,13 @@ public partial class MainViewModel
         {
             if (value == Settings.MasqueSystemProxy) return;
             Settings.MasqueSystemProxy = value;
+            // Windows holds ONE proxy rule, so two «весь трафик» switches cannot both be on: the newer
+            // choice wins and the other one visibly goes off, rather than one quietly beating the other.
+            if (value && Settings.HmsRouteAll)
+            {
+                Settings.HmsRouteAll = false;
+                NotifyRouteAll();
+            }
             _settingsSvc.Save();
             OnPropertyChanged();
             SyncSystemProxy();
@@ -188,9 +193,10 @@ public partial class MainViewModel
             OnPropertyChanged();
             OnPropertyChanged(nameof(UsesExternalEntrance));
             NotifyChain();
+            NotifyHmsWizard();
             // The entrance belongs to the chain alone — the WARP switch always dials directly — so it is the
-            // chain that has to be restarted, and the chain's line that says so.
-            if (IsChainOn) ChainStatus = Loc.T("Адрес сохранён — выключите и включите цепочку, чтобы применить.");
+            // chain that reconnects.
+            ScheduleChainRestart();
         }
     }
 
@@ -201,7 +207,7 @@ public partial class MainViewModel
         "proxy" => new MasqueEntrance(MasqueEntranceKind.Proxy, Settings.MasqueIngressProxy),
         "tor" => new MasqueEntrance(MasqueEntranceKind.Tor, "",
                                     Settings.MasqueTorCountry, Settings.MasqueTorBridges,
-                                    Settings.MasqueTorExit),
+                                    EffectiveExit, Settings.MasqueTorAutoBridges),
         _ => MasqueEntrance.Straight,
     };
 
@@ -227,11 +233,15 @@ public partial class MainViewModel
             // proxy client — see EntranceNeedsBypass.
             var steps = new List<(string Title, string Detail)>
             {
-                (Loc.T("Ваш браузер"), Loc.T("в цепочку уходят только сайты из списка")),
-                ("Zapret2UI", Entrance.Kind switch
+                (Loc.T("Ваш браузер"), Settings.HmsRouteAll
+                    ? Loc.T("в цепочку уходит весь трафик, кроме локальной сети и исключений")
+                    : Loc.T("в цепочку уходят только сайты из списка")),
+                ("Zapret2UI", (Entrance.Kind, Settings.HmsRouteAll) switch
                 {
-                    MasqueEntranceKind.Tor => Loc.T("принимает эти сайты и ведёт к мосту; обход помогает до него дойти"),
-                    MasqueEntranceKind.Proxy => Loc.T("принимает эти сайты и отдаёт вашему прокси"),
+                    (MasqueEntranceKind.Tor, true) => Loc.T("принимает трафик и ведёт к мосту; обход помогает до него дойти"),
+                    (MasqueEntranceKind.Tor, _) => Loc.T("принимает эти сайты и ведёт к мосту; обход помогает до него дойти"),
+                    (MasqueEntranceKind.Proxy, true) => Loc.T("принимает трафик и отдаёт вашему прокси"),
+                    (MasqueEntranceKind.Proxy, _) => Loc.T("принимает эти сайты и отдаёт вашему прокси"),
                     _ => Loc.T("отдаёт эти сайты обычному прокси WARP, если он включён"),
                 }),
             };
@@ -279,17 +289,23 @@ public partial class MainViewModel
         get
         {
             var bridges = TorRuntime.ParseBridges(Settings.MasqueTorBridges);
-            if (bridges.Count == 0) return Loc.T("встроенный в комплект");
+            if (bridges.Count == 0)
+            {
+                bridges = TorRuntime.ParseBridges(Settings.MasqueTorAutoBridges);
+                return bridges.Count == 0
+                    ? Loc.T("подбирается автоматически")
+                    : Loc.T("подобран автоматически: {0}", BridgeKinds(bridges));
+            }
 
-            var kinds = bridges
-                .Select(b => b.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "")
-                .Select(k => k.Contains(':') ? Loc.T("обычное реле") : k.ToLowerInvariant())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            return Loc.T("{0}, всего {1}", string.Join(" / ", kinds), bridges.Count);
+            return Loc.T("{0}, всего {1}", BridgeKinds(bridges), bridges.Count);
         }
     }
+
+    /// <summary>«webtunnel / obfs4 / обычное реле» — what kinds a set of bridge lines holds.</summary>
+    private static string BridgeKinds(IEnumerable<string> bridges) => string.Join(" / ", bridges
+        .Select(BridgePool.Kind)
+        .Select(k => k == "relay" ? Loc.T("обычное реле") : k)
+        .Distinct(StringComparer.OrdinalIgnoreCase));
 
     private string TorStepDetail
     {
@@ -300,7 +316,7 @@ public partial class MainViewModel
                                                                       StringComparison.OrdinalIgnoreCase))?.Name
                           ?? code.ToUpperInvariant();
             return HasPinnedExit
-                ? Loc.T("{0}, закреплён выход {1}", name, Settings.MasqueTorExit)
+                ? Loc.T("{0}, закреплён выход {1}", name, EffectiveExit)
                 : Loc.T("{0}, выход каждый раз новый", name);
         }
     }
@@ -330,8 +346,11 @@ public partial class MainViewModel
     /// <summary>The chain only exists to change the country, so with «напрямую» chosen there is nothing
     /// to raise — the listed sites simply go through the ordinary proxy instead. A chain that is already
     /// running can always be switched OFF, though: picking «напрямую» under it must not leave a switch
-    /// that is on and greyed out.</summary>
-    public bool CanToggleChain => !IsChainBusy && IsMasqueRegistered && (UsesExternalEntrance || IsChainOn);
+    /// that is on and greyed out.
+    ///
+    /// <para>No WARP device is NOT a reason to grey it out any more: switching the chain on creates one.
+    /// The switch used to sit disabled with nothing on this tab saying why.</para></summary>
+    public bool CanToggleChain => !IsChainBusy && (UsesExternalEntrance || IsChainOn);
 
     public string ChainStatus
     {
@@ -369,7 +388,7 @@ public partial class MainViewModel
     ///
     /// <para>The running chain wins even over «напрямую»: the entrance can be changed under it, and the
     /// sites should stay where the user put them until the chain is switched off.</para></summary>
-    private int RoutedProxyPort => _chain.IsRunning
+    private int RoutedProxyPort => ChainHoldsRule
         ? ChainPort
         : (Entrance.Kind == MasqueEntranceKind.Direct && _masque.IsRunning ? Settings.MasqueListenPort : 0);
 
@@ -409,10 +428,7 @@ public partial class MainViewModel
         // unrelated happened to refresh it.
         NotifyMasqueState();
         NotifyChain();
-        if (IsChainOn)
-            ChainStatus = kind == "direct"
-                ? Loc.T("Выбран вход «Напрямую» — цепочка пока идёт через прежний вход. Выключите её.")
-                : Loc.T("Вход сохранён — выключите и включите цепочку, чтобы применить.");
+        ScheduleChainRestart();
     }
 
     /// <summary>Country the Tor entrance is pinned to. Two letters, because that is what torrc takes.</summary>
@@ -421,14 +437,27 @@ public partial class MainViewModel
         get => Settings.MasqueTorCountry;
         set
         {
-            string code = (value ?? "").Trim().ToLowerInvariant();
+            // Only a code torrc takes: anything else would leave the exit unpinned without a word.
+            string code = TorRuntime.SanitiseCountry(value ?? "");
             if (code == Settings.MasqueTorCountry || code.Length == 0) return;
             Settings.MasqueTorCountry = code;
+            // A pinned exit belongs to the country it is in. Kept across a change, it would decide the
+            // country by itself — and the exit check would then refuse the chain for coming out where the
+            // pin is rather than where the user just asked.
+            bool hadPin = HasPinnedExit;
+            Settings.MasqueTorExit = "";
+            Settings.MasqueTorAutoExit = "";
             _settingsSvc.Save();
             OnPropertyChanged();
+            if (hadPin)
+            {
+                NotifyExit();
+                BridgeStatus = Loc.T("Закрепление выхода снято: выход был в другой стране.");
+            }
+            NotifyCountries();
             NotifyChain();
-            if (IsChainOn)
-                ChainStatus = Loc.T("Страна сохранена — выключите и включите цепочку, чтобы применить.");
+            NotifyHmsWizard();
+            ScheduleChainRestart();
         }
     }
 
@@ -443,9 +472,9 @@ public partial class MainViewModel
             Settings.MasqueTorBridges = text;
             _settingsSvc.Save();
             OnPropertyChanged();
+            OnPropertyChanged(nameof(PicksBridges));
             NotifyChain();
-            if (IsChainOn)
-                ChainStatus = Loc.T("Мосты сохранены — выключите и включите цепочку, чтобы применить.");
+            ScheduleChainRestart();
         }
     }
 
@@ -520,9 +549,16 @@ public partial class MainViewModel
 
             if (added.Count == 0)
             {
-                BridgeStatus = result.Ok || scan.Ok
+                // «Отдали те же» only when the distributor actually answered. A distributor that could not be
+                // reached said nothing at all, and calling that «the same bridges» sent people looking for a
+                // problem with their list instead of with the connection.
+                BridgeStatus = result.Ok
                     ? Loc.T("Новых мостов нет — отдали те же, что уже есть.")
-                    : result.Message;
+                    : (IsMasqueOn
+                        ? Loc.T("Tor Project не ответил: {0}", result.Message)
+                        : Loc.T("Tor Project не ответил: {0}. Включите WARP — через него сайт Tor Project открывается.",
+                                result.Message))
+                      + (scan.Ok ? " " + Loc.T("Новых обычных реле тоже нет.") : "");
                 return;
             }
 
@@ -542,13 +578,31 @@ public partial class MainViewModel
     /// do.</summary>
     public string MasqueTorExit => Settings.MasqueTorExit;
 
-    public bool HasPinnedExit => Settings.MasqueTorExit.Length > 0;
+    /// <summary>The exit the chain is asked to use: the user's own pin, or else the one it pinned itself
+    /// after the last connection (see <see cref="RememberExitAsync"/>).</summary>
+    private string EffectiveExit => Settings.MasqueTorExit.Length > 0
+        ? Settings.MasqueTorExit
+        : Settings.MasqueTorAutoExit;
+
+    public bool HasPinnedExit => EffectiveExit.Length > 0;
 
     /// <summary>The pin as one readable line, so the card does not have to glue a label to a binding.</summary>
-    public string PinnedExitLine => HasPinnedExit
+    public string PinnedExitLine => Settings.MasqueTorExit.Length > 0
         ? Loc.T("Закреплён выход {0}. Адрес, который видят сервисы, больше не меняется.",
                 Settings.MasqueTorExit)
-        : "";
+        : Settings.MasqueTorAutoExit.Length > 0
+            ? Loc.T("Выход {0} закреплён автоматически — через него было последнее подключение. Адрес, "
+                    + "который видят сервисы, не меняется.", Settings.MasqueTorAutoExit)
+            : "";
+
+    private void NotifyExit()
+    {
+        OnPropertyChanged(nameof(MasqueTorExit));
+        OnPropertyChanged(nameof(HasPinnedExit));
+        OnPropertyChanged(nameof(PinnedExitLine));
+        ClearExitCommand.RaiseCanExecuteChanged();
+        NotifyChain();
+    }
 
     /// <summary>Measure the country's fastest exits and keep the best, so the address the services see
     /// stops changing on every reconnect.</summary>
@@ -561,8 +615,12 @@ public partial class MainViewModel
             picker.Status += line => OnUi(() => BridgeStatus = line);
             picker.LogLine += AppendLog;
 
+            // The bridges the chain itself would use: the user's own, or the ones it picked and saw answer.
+            string bridges = TorRuntime.ParseBridges(Settings.MasqueTorBridges).Count > 0
+                ? Settings.MasqueTorBridges
+                : Settings.MasqueTorAutoBridges;
             var (result, address, rows) = await picker
-                .RunAsync(Settings.MasqueTorCountry, Settings.MasqueTorBridges).ConfigureAwait(true);
+                .RunAsync(Settings.MasqueTorCountry, bridges).ConfigureAwait(true);
 
             if (!result.Ok)
             {
@@ -572,11 +630,7 @@ public partial class MainViewModel
 
             Settings.MasqueTorExit = address;
             _settingsSvc.Save();
-            OnPropertyChanged(nameof(MasqueTorExit));
-            OnPropertyChanged(nameof(HasPinnedExit));
-            OnPropertyChanged(nameof(PinnedExitLine));
-            ClearExitCommand.RaiseCanExecuteChanged();
-            NotifyChain();
+            NotifyExit();
 
             BridgeStatus = Loc.T("Закреплён выход {0} — {1} Мбит/с, из {2} проверенных. Теперь адрес не "
                                  + "будет меняться при каждом переподключении.",
@@ -589,15 +643,13 @@ public partial class MainViewModel
 
     private void ClearPinnedExit()
     {
-        if (Settings.MasqueTorExit.Length == 0) return;
+        if (!HasPinnedExit) return;
         Settings.MasqueTorExit = "";
+        Settings.MasqueTorAutoExit = "";
         _settingsSvc.Save();
-        OnPropertyChanged(nameof(MasqueTorExit));
-        OnPropertyChanged(nameof(HasPinnedExit));
-        OnPropertyChanged(nameof(PinnedExitLine));
-        ClearExitCommand.RaiseCanExecuteChanged();
-        NotifyChain();
+        NotifyExit();
         BridgeStatus = Loc.T("Выход больше не закреплён — Tor снова берёт любой узел в выбранной стране.");
+        ScheduleChainRestart();
     }
 
     /// <summary>Bring every bridge up in turn and write what it carried next to it.
@@ -656,11 +708,6 @@ public partial class MainViewModel
         new("pl", Loc.T("Польша")),
     };
 
-    /// <summary>The codes spelled out, because «двухбуквенный код страны» helps nobody who does not
-    /// already know one.</summary>
-    public string TorCountriesHint =>
-        string.Join(", ", Countries.Select(c => $"{c.Code} — {c.Name}"));
-
     /// <summary>Send the AI sites through the proxy and leave everything else alone, by writing a routing
     /// rule into Windows' own proxy setting. Takes effect at once — the rule is applied and removed with
     /// the proxy, not with the connection.</summary>
@@ -673,45 +720,15 @@ public partial class MainViewModel
             Settings.MasqueAiRouting = value;
             _settingsSvc.Save();
             OnPropertyChanged();
+            NotifyHmsWizard();
             SyncSystemProxy();
         }
     }
 
-    /// <summary>Exactly which sites the rule covers, one per line — editable, because «сайты ИИ» is a
-    /// promise the user should be able to read and change rather than take on trust.
-    ///
-    /// <para>The shipped list is stored as an EMPTY setting rather than as its own text: that way a user
-    /// who never touched it keeps getting the list as it grows with the app, and one who edited it keeps
-    /// exactly what they typed.</para></summary>
-    public string MasqueAiDomainsText
-    {
-        get => Settings.MasqueAiDomains.Length > 0
-            ? Settings.MasqueAiDomains
-            : string.Join(Environment.NewLine, AiDomains.Default);
-        set
-        {
-            string text = (value ?? "").Trim();
-            if (text == string.Join(Environment.NewLine, AiDomains.Default)) text = "";
-            if (text == Settings.MasqueAiDomains) return;
-
-            Settings.MasqueAiDomains = text;
-            _settingsSvc.Save();
-            OnPropertyChanged();
-            SyncSystemProxy();                  // the rule follows the list immediately
-        }
-    }
-
-    /// <summary>The list as the rule needs it: trimmed, without comments or repeats. An empty list falls
-    /// back to the shipped one — clearing the box is «верните как было», not «не вести ничего», and the
-    /// switch beside it is what turns the routing off.</summary>
-    private IReadOnlyList<string> RoutedDomains
-    {
-        get
-        {
-            var domains = Lines(MasqueAiDomainsText);
-            return domains.Count > 0 ? domains : AiDomains.Default;
-        }
-    }
+    /// <summary>The list as the rule needs it: <c>lists/hms.txt</c>, trimmed, without comments or
+    /// repeats. An empty list falls back to the shipped one — clearing it is «верните как было», not «не
+    /// вести ничего», and the switch on the HMS tab is what turns the routing off.</summary>
+    private IReadOnlyList<string> RoutedDomains => _hmsDomains.Count > 0 ? _hmsDomains : AiDomains.Default;
 
     /// <summary>The names that go past the chain. Unlike the routed list this one is allowed to be empty:
     /// «никаких исключений» is a legitimate answer, and falling back to the shipped list when the user
@@ -742,6 +759,7 @@ public partial class MainViewModel
             Settings.MasqueAiBypass = text;
             _settingsSvc.Save();
             OnPropertyChanged();
+            OnPropertyChanged(nameof(HmsListRoomLine));     // the exceptions take room in the same rule
             SyncSystemProxy();                  // the rule follows the list immediately
         }
     }
@@ -870,25 +888,81 @@ public partial class MainViewModel
                 return;
             }
 
+            // The engine is needed by Tor's bridges and by the registration, which crosses the censored
+            // network to an SNI-blocked name; the user's own proxy needs it for neither.
+            bool needsDevice = !IsMasqueRegistered;
+            bool needsEngine = (EntranceNeedsBypass || needsDevice) && !IsRunning;
+            BeginStages(needsEngine, needsDevice);
+
             // Tor's bridges cross the censored network, so the engine has to be wide before they are
-            // dialled — same reasoning as the WARP switch, and the finally below puts it back.
+            // dialled — same reasoning as the WARP switch, and the finally below puts it back. Widened
+            // BEFORE the engine is started below, so it starts wide instead of starting and restarting.
             _isChainOn = true;
             await SyncMasqueBypassScopeAsync();
+
+            if (needsEngine)
+            {
+                MarkStage(HmsStep.Bypass);
+                ChainStatus = Loc.T("Запуск обхода…");
+                if (!await EnsureEngineRunningAsync())
+                {
+                    FailStage();
+                    ChainStatus = IsEngineInstalled
+                        ? Loc.T("Обход не запустился — без него цепочка не подключится. Подробности в журнале.")
+                        : Loc.T("Обход ещё не установлен. Установите его на «Главной» — без него цепочка не подключится.");
+                    _isChainOn = false;
+                    return;
+                }
+            }
+
+            if (needsDevice)
+            {
+                MarkStage(HmsStep.Device);
+                ChainStatus = Loc.T("Создание устройства WARP…");
+                var reg = await _chain.RegisterAsync();
+                MasqueStatus = reg.Ok ? Loc.T("Устройство готово. Включите прокси.") : reg.Message;
+                NotifyMasqueState();
+                if (!reg.Ok)
+                {
+                    FailStage();
+                    ChainStatus = reg.Message;
+                    _isChainOn = false;
+                    return;
+                }
+            }
 
             ChainStatus = Entrance.Kind == MasqueEntranceKind.Tor
                 ? Loc.T("Запуск Tor…")
                 : Loc.T("Подключение к Cloudflare через ваш прокси…");
 
-            var (result, _) = await _chain.ConnectAsync(
-                ChainPort, preferHttp2: true, Settings.MasqueConnectPort, Entrance);
+            // Its own remembered port, not the WARP tab's: through an entrance a different port can be the
+            // one that survives, and starting the sweep there saves a failed attempt every time.
+            var (result, winner) = await _chain.ConnectAsync(
+                ChainPort, preferHttp2: true, Settings.MasqueChainConnectPort, Entrance);
 
             _isChainOn = result.Ok;
             ChainStatus = result.Message;
-            if (result.Ok) Notify?.Invoke(Loc.T("WARP"), result.Message);
+            if (Entrance.Kind == MasqueEntranceKind.Tor) await RememberExitAsync(result.Ok);
+            if (result.Ok)
+            {
+                if (winner is { } w && w.ConnectPort != Settings.MasqueChainConnectPort)
+                {
+                    Settings.MasqueChainConnectPort = w.ConnectPort;
+                    _settingsSvc.Save();
+                }
+                RememberBridges();
+                CompleteStages();
+                Notify?.Invoke(Loc.T("WARP"), result.Message);
+            }
+            else
+            {
+                FailStage();
+            }
         }
         catch (Exception ex)
         {
             _isChainOn = false;
+            FailStage();
             ChainStatus = Loc.T("Ошибка: {0}", ex.Message);
         }
         finally
@@ -908,12 +982,13 @@ public partial class MainViewModel
     /// would cost the user their browsing rather than just their WARP.</para></summary>
     private void SyncSystemProxy()
     {
-        bool systemWide = Settings.MasqueSystemProxy && _masque.IsRunning;
+        bool routeAll = Settings.HmsRouteAll && ChainHoldsRule;
+        bool systemWide = Settings.MasqueSystemProxy && _masque.IsRunning && !routeAll;
         int port = Settings.MasqueListenPort;
         // Where the routed sites go: the chain while it runs, the ordinary proxy when «напрямую» is the
         // chosen entrance, and nowhere at all when neither is up — in which case the rule is not written,
         // because a rule pointing at a dead port would close those sites for no reason.
-        int routed = Settings.MasqueAiRouting ? RoutedProxyPort : 0;
+        int routed = routeAll ? ChainPort : Settings.MasqueAiRouting ? RoutedProxyPort : 0;
 
         if (!systemWide && routed == 0)
         {
@@ -929,17 +1004,32 @@ public partial class MainViewModel
         // One rule carries both switches. Windows prefers a routing rule over a plain proxy address, so
         // writing the rule for the AI sites while «весь трафик» is also on would quietly send everything
         // else direct — the rule has to answer for the whole machine in that case.
-        string pac = routed > 0
-            ? SystemProxyService.BuildPac(routed, RoutedDomains, systemWide ? port : 0, BypassDomains)
-            : "";
+        string pac = routeAll
+            ? SystemProxyService.BuildRouteAllPac(ChainPort, RoutedDomains, BypassDomains, Settings.HmsRouteAllStrict)
+            : routed > 0
+                ? SystemProxyService.BuildPac(routed, RoutedDomains, systemWide ? port : 0, BypassDomains)
+                : "";
 
         // The list is the user's to edit, so it can outgrow what Windows will carry. Said out loud
         // rather than swallowed: a rule that was silently not applied is a leak with a tidy log.
+        bool forcedStrict = false;
         if (pac.Length > 0 && SystemProxyService.PacUrl(pac).Length > SystemProxyService.PacUrlLimit)
         {
-            AppendLog(Loc.T("Список сайтов слишком длинный — правило не помещается в настройку Windows. "
-                            + "Уберите лишние домены: пока сайты из списка идут мимо прокси."));
-            pac = "";
+            if (routeAll)
+            {
+                // The strict rule carries no list, so it always fits — and it is the one that cannot leak.
+                pac = SystemProxyService.BuildRouteAllPac(ChainPort, RoutedDomains, BypassDomains, strict: true);
+                forcedStrict = true;
+                AppendLog(Loc.T("Список сайтов слишком длинный для правила Windows — весь трафик идёт через "
+                                + "цепочку без выхода напрямую, как с «Не выпускать напрямую». Уберите лишние "
+                                + "домены, чтобы вернуть выбранный режим."));
+            }
+            else
+            {
+                AppendLog(Loc.T("Список сайтов слишком длинный — правило не помещается в настройку Windows. "
+                                + "Уберите лишние домены: пока сайты из списка идут мимо прокси."));
+                pac = "";
+            }
         }
 
         string? backup = SystemProxyService.Apply(port, systemWide, pac, Settings.SystemProxyBackup);
@@ -952,8 +1042,19 @@ public partial class MainViewModel
         Settings.SystemProxyBackup = backup;
         _settingsSvc.Save();
 
-        if (_proxyApplied == (systemWide, routed)) return;
-        _proxyApplied = (systemWide, routed);
+        if (_proxyApplied == (systemWide, routed, routeAll)) return;
+        _proxyApplied = (systemWide, routed, routeAll);
+
+        if (routeAll)
+        {
+            AppendLog(Settings.HmsRouteAllStrict || forcedStrict
+                ? Loc.T("Весь трафик идёт через цепочку HMS. Мимо — только локальная сеть, исключения и "
+                        + "запросы самой программы. Оборвётся цепочка — напрямую ничего не уйдёт.")
+                : Loc.T("Весь трафик идёт через цепочку HMS. Мимо — только локальная сеть, исключения и "
+                        + "запросы самой программы. Оборвётся цепочка — браузер сможет уйти напрямую; сайты "
+                        + "из списка — нет."));
+            return;
+        }
 
         if (systemWide)
             AppendLog(Loc.T("Системный прокси Windows направлен на {0}. Firefox читает свою настройку — "
@@ -969,7 +1070,7 @@ public partial class MainViewModel
 
     /// <summary>What the Windows setting was last put into, so the journal reports a change instead of
     /// repeating itself every time the switches are re-checked.</summary>
-    private (bool SystemWide, int Routed) _proxyApplied;
+    private (bool SystemWide, int Routed, bool RouteAll) _proxyApplied;
 
     /// <summary>Undo a system proxy left applied by a crash. The proxy itself never survives the
     /// process, so a backup found at startup always means the setting outlived the thing it pointed
@@ -1030,6 +1131,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsMasqueRegistered));
         OnPropertyChanged(nameof(MasqueProxyAddress));
         OnPropertyChanged(nameof(MasqueExit));
+        NotifyHmsWizard();
         RegisterMasqueCommand.RaiseCanExecuteChanged();
         ResetMasqueCommand.RaiseCanExecuteChanged();
         CopyProxyAddressCommand.RaiseCanExecuteChanged();

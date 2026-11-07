@@ -127,7 +127,7 @@ internal static class MasqueSelfTest
             string country = text.Length > 4 ? text[4..] : "de";
             var saved = new SettingsService().Settings;
             return new MasqueEntrance(MasqueEntranceKind.Tor, "", country, saved.MasqueTorBridges,
-                                      saved.MasqueTorExit);
+                                      saved.MasqueTorExit, saved.MasqueTorAutoBridges);
         }
 
         return new MasqueEntrance(MasqueEntranceKind.Proxy, text);

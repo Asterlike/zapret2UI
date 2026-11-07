@@ -126,6 +126,10 @@ public sealed partial class MainViewModel
         {
             if (SetField(ref _selectedHostlist, value))
             {
+                _isEditingHmsList = false;
+                OnPropertyChanged(nameof(IsEditingHmsList));
+                OnPropertyChanged(nameof(SelectedSpecialList));
+                OnPropertyChanged(nameof(EditedListTitle));
                 Settings.ActiveHostlist = value;
                 _settingsSvc.Save();
                 HostlistContent = value is null ? "" : _hostlists.Read(value);
@@ -140,7 +144,7 @@ public sealed partial class MainViewModel
     public string HostlistContent
     {
         get => _hostlistContent;
-        set => SetField(ref _hostlistContent, value);
+        set { if (SetField(ref _hostlistContent, value) && IsEditingHmsList) OnPropertyChanged(nameof(HmsListRoomLine)); }
     }
 
     private string _newDomain = "";

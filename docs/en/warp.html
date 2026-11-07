@@ -82,6 +82,7 @@
       <li><a href="#hms">HMS: changing the country</a></li>
       <li><a href="#hms-vhod">Bridges and the exit node</a></li>
       <li><a href="#hms-sayty">Which sites take the chain</a></li>
+      <li><a href="#hms-ves">Only the list, or all traffic</a></li>
       <li><a href="#fayly">Where things live</a></li>
       <li><a href="#problemy">If it does not work</a></li>
     </ul>
@@ -324,7 +325,7 @@
       "not available in your region", against which both the bypass and plain WARP are powerless.</p>
 
     <figure>
-      <img src="hms.png" alt="The HMS tab: the chain switch and the entrance on the left, the site list in the middle, the connection diagram on the right" loading="lazy">
+      <img src="hms.png" alt="The HMS tab: the chain switch with the connection's progress step by step and the Advanced block on the left, the site list in the middle, the connection diagram on the right" loading="lazy">
       <figcaption>The HMS tab. On the right, the connection diagram: it is built from your settings, and
         with the "Direct" entrance it loses its middle — that entrance changes no country.</figcaption>
     </figure>
@@ -356,25 +357,45 @@
       </li>
     </ol>
 
-    <p><b>Turning it on.</b> Create a device on the WARP tab — one serves both tabs. On the HMS tab choose
-      the entrance: "Свой прокси" (Your proxy — a SOCKS5 address such as <code>127.0.0.1:10808</code>,
-      with a login <code>socks5://user:password@host:port</code>) or "Tor" (a country code such as
-      <code>de</code>). For Tor press "Получить мосты" (Get bridges) and "Проверить скорость" (Check
-      speed), and optionally "Подобрать выход" (Choose an exit). Then turn on "Цепочка включена" (Chain
-      on) and "Вести эти сайты через цепочку" (Send these sites through the chain).</p>
+    <p><b>Turning it on.</b> The first time, the HMS tab is a four-step wizard: what to go out through
+      ("Tor" — free but slow; "Свой прокси" (Your proxy) — the SOCKS5 port of your VLESS or Shadowsocks
+      client), the country (for Tor, a button from the list; for your own proxy this step takes its
+      address, such as <code>127.0.0.1:10808</code>, with a login
+      <code>socks5://user:password@host:port</code>), which sites go through the chain — and "Включить"
+      (Switch on).</p>
+
+    <p>The program does the rest itself and shows it step by step under the chain switch: it starts the
+      bypass if it is off, creates the WARP device if there is none yet, downloads and raises Tor, checks the
+      entrance, connects to Cloudflare and checks the exit country. A step that is done gets a green dot;
+      the one where everything stopped, a red one.</p>
 
     <div class="note">
       <p>The first time, the program downloads Tor — 21 MB, checked against its checksum. The Tor site is
         blocked in Russia, so it is fetched through WARP itself: WARP is raised directly, the download
-        goes through it, and only then does the chain go through Tor. The bypass on the Home tab has to
-        be running — while a chain through Tor is on it covers every site rather than just the lists, or
-        the bridges do not connect.</p>
+        goes through it, and only then does the chain go through Tor. The first connection takes a couple
+        of minutes, later ones about a minute. While a chain through Tor is on, the bypass covers every
+        site rather than just the lists, or the bridges do not connect.</p>
     </div>
+
+    <p>The entrance, country, bridges and exit node are under "Дополнительно" (Advanced). They can be
+      changed with the chain on, too: a second and a half later it reconnects by itself.</p>
 
     <h2 id="hms-vhod">Bridges and the exit node</h2>
 
-    <p>Bridges come with one button or from the @GetBridgesBot bot in Telegram; a fast exit node
-      is measured and pinned by the program itself.</p>
+    <p>The program picks bridges itself; your own can be pasted under "Дополнительно" (Advanced). A fast
+      exit node is measured and pinned at the press of a button.</p>
+
+    <p><b>How bridges are picked.</b> While the "Свои мосты" (Your own bridges) box is empty, connecting
+      makes the program fetch fresh bridges from the Tor Project (through WARP — the Tor Project site is
+      blocked in Russia) plus a couple of ordinary Tor relays, and hand them all to Tor at once. Tor tries
+      them simultaneously and connects through whichever answers first; the program reads Tor's log to see
+      which ones answered and remembers up to three. Next time those go first, and connecting does not wait
+      for new ones. With fewer than two remembered, fresh ones are added behind them; if none of the
+      remembered ones answer, the program fetches fresh ones and tries once more. "Дополнительно" shows
+      what is picked right now, and "Подобрать заново" (Pick again) forgets it.</p>
+
+    <p>Bridges of your own in the box turn the picking off: Tor then uses only those. The buttons below
+      work on that box.</p>
 
     <p><b>"Получить мосты"</b> asks the Tor Project for bridges — no captcha, the same request Tor
       Browser's "Connection Assist" makes — and also looks for <b>ordinary Tor relays</b> that answer
@@ -393,6 +414,11 @@
       one by address. Without a pin Tor takes a new node for every connection, and the WARP address moves
       with it — to a service that is a new visitor every time.</p>
 
+    <p><b>The exit also pins itself.</b> If you have not pinned one, after a successful connection the
+      program pins the exit it went through (provided the consensus lists it as a stable exit in the chosen
+      country): the address services see stops changing, and there are two connections to Cloudflare. If it
+      stops answering, the program forgets it. Changing the country removes any pin.</p>
+
     <div class="note">
       <p>Measured: exits with nearly identical advertised bandwidth differed fifteenfold in real speed —
         11.0 against 0.7 Mbit/s. With a pinned exit the program opens a second connection to Cloudflare:
@@ -403,9 +429,14 @@
 
     <h2 id="hms-sayty">Which sites take the chain</h2>
 
-    <p>The list is edited by hand, one domain per line. The shipped one is ChatGPT, Gemini and Grok: those
-      are the ones that refuse by country. A domain covers everything under it: <code>openai.com</code> is
-      also <code>api.openai.com</code>. The rule is written into Windows' settings while the chain is on;
+    <p>The list lives in the file <code>lists\hms.txt</code> and is edited on the "Хостлисты" (Host lists)
+      tab, in a group of its own, "Для HMS — смены страны" (For HMS — changing the country), one domain per
+      line; the bypass does not use it. The HMS tab shows how many sites it holds and how many more will
+      fit: the Windows rule has a length limit (about 33 sites with the shipped list, counted against the
+      longer «all traffic» rule; the exceptions take
+      room in the same rule). The shipped one is ChatGPT, Gemini and Grok: those are the ones that refuse by
+      country; as long as you have not changed it, it updates with the program. A domain covers everything
+      under it: <code>openai.com</code> is also <code>api.openai.com</code>. The rule is written into Windows' settings while the chain is on;
       Chrome, Edge, Brave and anything built on them pick it up — that is what it was checked on; Firefox
       has not been tested.</p>
 
@@ -426,6 +457,25 @@
         for a phone number from a supported country, and a sudden change of country can get an account
         reviewed. Changing the address answers "they will not let me in", not "am I allowed".</p>
     </div>
+
+    <h2 id="hms-ves">Only the list, or all traffic</h2>
+
+    <p>At the top of the "Что идёт этим путём" (What takes this route) card there is a choice:
+      <b>"Только список"</b> (Only the list, the default) or <b>"Весь трафик"</b> (All traffic). In the
+      second mode, while the chain is on, everything that obeys the Windows setting goes through it: Chrome,
+      Edge, Brave and most programs. Firefox and most games do not read it.</p>
+
+    <p>Always past the chain: the machine itself and the <b>local network</b> (router, printer, NAS — private
+      addresses and <code>.local</code> names), the <b>exceptions</b> from the HMS tab, and <b>the program's
+      own requests</b>: updates, downloads, DoH and diagnostics do not read Windows' proxy setting at all,
+      or the program would go through its own tunnel and diagnostics would measure it instead of the
+      bypass.</p>
+
+    <p><b>"Не выпускать напрямую"</b> (Never go out directly), off by default: off — if the chain drops, the
+      browser can go out directly and the internet stays up; on — nothing opens until the chain is back.
+      The listed sites never go out directly. Through Tor that is 2–6 Mbit/s, so video and downloads slow
+      down. "All traffic" here and on the WARP tab do not combine: Windows holds one rule, and whichever is
+      switched on later switches the other off.</p>
 
     <h2 id="fayly">Where things live</h2>
 
@@ -481,9 +531,10 @@
           </tr>
           <tr>
             <td>HMS: Tor does not come up, or stalls on one percentage</td>
-            <td>The bridges are not answering. Press "Получить мосты", then "Проверить скорость"; the
-              bypass on the Home tab has to be running. A stalled Tor is restarted once by the program
-              itself.</td>
+            <td>The bridges are not answering. Check that the bypass on the Home tab is running and press
+              "Подобрать заново" (Pick again) under "Дополнительно" — the next switch-on fetches fresh bridges.
+              If that does not help, paste your own from @GetBridgesBot. A stalled Tor is restarted once by
+              the program itself.</td>
           </tr>
           <tr>
             <td>HMS: «the exit came out in … but you asked for …»</td>

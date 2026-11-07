@@ -459,7 +459,7 @@ public sealed partial class MainViewModel
 
     private void DeleteHostlist()
     {
-        if (SelectedHostlist is null) return;
+        if (SelectedHostlist is null || IsEditingHmsList) return;
         if (!ConfirmDialog.Show(Loc.T("Удалить список?"),
                 Loc.T("Список доменов «{0}» будет удалён без возможности восстановления.", SelectedHostlist)))
             return;
@@ -470,6 +470,12 @@ public sealed partial class MainViewModel
 
     private void SaveHostlist()
     {
+        if (IsEditingHmsList)
+        {
+            WriteHmsList(HostlistContent);
+            AppendLog(Loc.T("Список сайтов HMS сохранён."));
+            return;
+        }
         if (SelectedHostlist is null) return;
         _hostlists.Write(SelectedHostlist, HostlistContent);
         AppendLog(Loc.T("Список «{0}» сохранён.", SelectedHostlist));
@@ -477,6 +483,13 @@ public sealed partial class MainViewModel
 
     private void AddDomain()
     {
+        if (IsEditingHmsList && !string.IsNullOrWhiteSpace(NewDomain))
+        {
+            string text = HostlistContent.TrimEnd();
+            WriteHmsList((text.Length > 0 ? text + "\n" : "") + NewDomain.Trim());
+            NewDomain = "";
+            return;
+        }
         if (SelectedHostlist is null || string.IsNullOrWhiteSpace(NewDomain)) return;
         _hostlists.AddDomain(SelectedHostlist, NewDomain);
         HostlistContent = _hostlists.Read(SelectedHostlist);
