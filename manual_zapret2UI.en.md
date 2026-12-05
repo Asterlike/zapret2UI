@@ -1,4 +1,4 @@
-﻿**EN** | [RU](manual_zapret2UI.md "Читать по-русски")
+**EN** | [RU](manual_zapret2UI.md "Читать по-русски")
 
 # Zapret2UI — the full manual
 
@@ -48,8 +48,9 @@ wants to understand the program as a whole and tune it finely.
 16. [Updates](#16-updates)
 17. [Files and folders on disk](#17-files-and-folders-on-disk)
 18. [Troubleshooting and error codes](#18-troubleshooting-and-error-codes)
-19. [Building from source, and architecture](#19-building-from-source-and-architecture)
-20. [Links and credits](#20-links-and-credits)
+19. [Security and antiviruses](#19-security-and-antiviruses)
+20. [Building from source, and architecture](#20-building-from-source-and-architecture)
+21. [Links and credits](#21-links-and-credits)
 
 ---
 
@@ -65,7 +66,7 @@ What it offers:
 - Bypassing blocks and throttling for **Discord** and **YouTube** with one button.
 - A built-in **Telegram proxy** (MTProto → WebSocket through Cloudflare) that gets around IP-based
   blocking of Telegram; it works separately from the bypass.
-- **9 ready-made strategies**, **automatic selection** of the best one, and **generation** of a personal
+- **12 ready-made strategies**, **automatic selection** of the best one, and **generation** of a personal
   strategy for your provider.
 - **Per-network memory**: a working strategy is remembered for each network and turns on by itself.
 - **Auto-repair**: if the bypass falls over, the program re-selects a working variant.
@@ -1227,7 +1228,8 @@ defaults.
 **Common situations:**
 
 - **The antivirus deletes `winws2.exe` / "engine not found".** Add the exclusions, then update or
-  re-download the engine (Settings → engine update), or restart the program.
+  re-download the engine (Settings → engine update), or restart the program. For a detailed look at
+  false positives and how to check the file, see [§19](#19-security-and-antiviruses).
 - **"Failed to start".** The reason is in the Journal. Most often: not started as administrator, the
   antivirus, or an engine that has not finished downloading.
 - **It worked and then stopped.** The provider updated its filters → turn auto-repair on or re-select.
@@ -1250,7 +1252,154 @@ defaults.
 
 ---
 
-## 19. Building from source, and architecture
+## 19. Security and antiviruses
+
+**In short: there is no malicious code, and the antivirus detections are false positives.** This was
+confirmed by an independent static audit of the sources and of the binary itself: the full report lives
+next to this file in the repository — **[SECURITY-AUDIT.en.md](SECURITY-AUDIT.en.md)** (the Russian
+original is [SECURITY-AUDIT.md](SECURITY-AUDIT.md)). It explains where each suspicious detection name
+comes from, exactly what was examined, what would be a sign of real infection, and what the audit's own
+limitations are.
+
+### Why antiviruses complain
+
+By its nature the application does what an antivirus is obliged to treat as suspicious:
+
+| Behaviour | Where in the code | Why it looks malicious |
+|---|---|---|
+| Defender exclusions via `Add-MpPreference` | `Services/Platform/ExclusionService.cs` | The classic first step of a trojan — exclude itself from the antivirus |
+| A scheduled task with `RunLevel=HighestAvailable` | `Services/Platform/AutostartService.cs` | Persistence with maximum rights |
+| Writing to `HKCU\...\Internet Settings` (proxy, PAC) | `Services/Platform/SystemProxyService.cs` | Intercepting browser traffic — typical proxy-trojan behaviour |
+| `netsh advfirewall` rules | `ExclusionService.cs` | Opening network access |
+| `winws2.exe` with the WinDivert driver | `Services/Engine/EngineService.cs` | A kernel-level packet-interception driver |
+| Downloading and unpacking an EXE into `%ProgramFiles%` | `Services/Infrastructure/UpdaterService.cs` | A dropper |
+| A local SOCKS/MTProto proxy | `Services/Warp/*`, `Services/Telegram/*` | A proxy server on the user's machine |
+| `schtasks.exe`, `powershell.exe`, `netsh.exe` as child processes | same | LOLBins |
+
+Each of these is a legitimate feature of a DPI-bypass program, but together they are the textbook
+portrait of "riskware". On top of that the build is **not code-signed** and is packed into a single
+185 MB file that contains another executable (`usque.exe`) inside it — for ML detectors that is the
+worst possible profile.
+
+### The Bkav detection is the file's CRC32
+
+The most common hit is `Bkav Pro: W32.Malware.8061D98C`. The suffix `8061D98C` is the **CRC32 of the
+file itself**:
+
+```
+Size   : 185 773 860 bytes
+SHA-256: 0b7e6fac08c04e296dc7d6ca596155c053fb2c7fb2907bec5c352b3cb4d95a19
+CRC32  : 8061D98C   ← exactly the suffix in the detection name
+```
+
+In other words, the engine wrote literally "malware, checksum 8061D98C", naming neither a family nor a
+component. That is a generic verdict of an ML engine, not a virus signature. This is Bkav's practice on
+VirusTotal: if the file falls into no family signature, the engine issues a generic verdict and appends
+a file-derived identifier.
+
+### What to expect from other engines
+
+| Engine | Typical names | What it means |
+|---|---|---|
+| Kaspersky | `HEUR:Trojan.Win32.Generic`, `UDS:DangerousObject.Multi.Generic`, `not-a-virus:HEUR:RiskTool.Win32.Generic`, `HEUR:HackTool.Win32.WinDivert` | `HEUR` is heuristics, `UDS` means the cloud does not know the file; `not-a-virus`/`RiskTool`/`HackTool` is the honest "dual-use tool" |
+| Dr.Web | `Tool.WinDivert`, `Danger.WinDivert`, sometimes `Trojan.Proxy.*` | `Tool.*`/`Danger.*` is "a tool", not a virus |
+| Microsoft | `HackTool:Win32/WinDivert`, `Program:Win32/Wacapew.C!ml`, `Trojan:Win32/Wacatac.B!ml` | `!ml` is a model decision; well-known false positives on single-file .NET |
+| ESET | `Win64/Riskware.WinDivert.A`, `Win32/Packed.*` | Riskware + a reaction to the self-extracting bundle |
+| SentinelOne / CrowdStrike / Cylance | `Malicious.*` without a family | ML on the behaviour "unsigned → rights → driver → persistence → proxy" |
+
+### How to read a VirusTotal result
+
+1. **Count the share, not the fact.** 1–5 out of ~70 is almost always a false positive. 25+ out of 70,
+   including Microsoft + Kaspersky + ESET + BitDefender + Sophos at once — then look into it seriously.
+2. **Look at the names, not the count.** `Tool.*`, `RiskTool`, `HackTool`, `not-a-virus`, `*!ml`,
+   `Generic`, `Siggen`, `Wacatac`, `Wacapew` are markers of heuristics. `Trojan.Win32.Agent`,
+   `Backdoor.*`, `Ransom.*`, `Stealer.*`, `Miner.*`, `Emotet`, `RedLine` are markers of a real family.
+3. **The Details tab.** `Signature: Not signed` explains half the detections in advance; a fresh
+   `First submission` with few engines is reputation noise.
+4. **The Behavior / Sandbox tab.** If there is not a single connection to a dubious domain, no reading
+   of browser profiles, no file encryption — the "malware" verdict is not confirmed by behaviour.
+
+### What the program does to the system
+
+| Action | Path/key | Reversible? |
+|---|---|---|
+| Runs with admin rights | `app.manifest`: `requireAdministrator` | — (needed for WinDivert) |
+| Engine installation | `%ProgramFiles%\Zapret2UI\engine\` | yes, by deleting the folder |
+| User data | `%LOCALAPPDATA%\Zapret2UI\` | yes |
+| Autostart | the `Zapret2UI Autostart` scheduled task | yes, with a button |
+| Defender exclusions | `Add-MpPreference` | yes, **only on a button press** |
+| Firewall rules | `netsh advfirewall` | yes, only on a button press |
+| System proxy | `HKCU\...\Internet Settings` | yes — the previous value is saved and put back, including after a crash |
+| The WinDivert driver | installed by `winws2.exe` itself | yes, when the service stops |
+
+### Where the program goes on the network
+
+`api.github.com` and `github.com` (the engine and its own updates), `torproject.org` (Tor and bridges),
+`api.cloudflareclient.com` (WARP registration), `bridges.torproject.org`/`onionoo.torproject.org`
+(bridges and exit nodes), `1.1.1.1`/`8.8.8.8` (DNS-over-HTTPS), `speed.cloudflare.com` (bandwidth
+measurement), `crt.sh` (subdomains for your targets), plus the diagnostic targets themselves.
+
+**There is no telemetry:** no analytics, no "beacons", no sending your data anywhere. There is no
+reading of browser profiles, wallets, `id_rsa`, `tdata`; no keylogger, screenshots, injection into other
+processes, AMSI/ETW bypass, payload encryption or C2 requests. The clipboard is only **written** to, by
+the "copy" buttons, and never read.
+
+### What honestly counts as a risk
+
+- **Administrator rights are permanent.** The whole interface runs as admin, not only the engine: that
+  is deliberate, because the driver requires it. Splitting the UI from a privileged service would be
+  better, but the architecture was not changed — this is a conscious price for it working.
+- **No code signing.** Not a single release is signed, and that is the main reason Bkav/Defender/ESET
+  look askance at the file: an unsigned binary has no way to prove it is "good".
+- **The "Add to exclusions" button** widens Defender's blind spot to the folder into which the program
+  itself downloads and unpacks executable files. Press it only if Defender really deletes `winws2.exe`,
+  and understand what you did.
+- **A "one-man" project**: no CI, no tests in the repository, no `SECURITY.md`. Not an accusation but a
+  risk factor — the project has no "second opinion".
+- **The trust anchor is the authors' GitHub accounts.** Checksum verification is mandatory and cannot be
+  skipped, but if an account is hijacked and the release is re-uploaded together with the manifest, it
+  will not save you. This is a limitation of any auto-update without a signature.
+
+### What is done well
+
+- The `sha256sum.txt` from the same release is **mandatory**: no manifest, no installation — rather
+  than "verification skipped".
+- The engine is verified **before** installation, in a temporary folder inside `Program Files`, so the
+  file cannot be swapped between the hash check and the copy.
+- Protection against zip-slip (path traversal) during extraction.
+- Tor: a single pinned sha256 for the whole archive, checked before extraction.
+- `usque.exe` is not downloaded at all — it lives inside the EXE, so its provenance is fixed by the build
+  (confirmed via Go build info: upstream `Diniboy1123/usque`).
+- The proxy listens on `127.0.0.1` only — it is not opened to the local network.
+- A job object with `KILL_ON_JOB_CLOSE`: the engine will not survive a UI crash and will not leave the
+  driver loaded.
+- Restoring the system proxy after a crash; atomic writes of settings and strategies.
+- No external NuGet packages at all — a minimal supply-chain attack surface.
+
+### A "check it yourself" checklist
+
+1. Download the release **from the GitHub Releases page**, not from Telegram or file dumps.
+2. Compare the hash: `Get-FileHash .\Zapret2UI.exe -Algorithm SHA256` — with the one on the release page.
+3. Check **your** hash on VT; look at the names, not the count (see above).
+4. `Get-AuthenticodeSignature .\Zapret2UI.exe` will show `NotSigned` — a known limitation.
+5. The first launch — on a clean virtual machine with Defender turned on.
+6. Process Monitor / GlassWire: where it goes. Expected — see "Where the program goes on the network".
+7. **Do not press** "Add to exclusions" until you are sure it does not work without it.
+8. Once a month: `Get-MpPreference | Select -ExpandProperty ExclusionPath` — there should be only the
+   program's folder; `schtasks /Query /TN "Zapret2UI Autostart" /V /FO LIST` — the command should point
+   to the same EXE.
+
+### The bottom line
+
+The code is clean across all checked classes of threat. With the official release the risk is **low**;
+a build from a third-party source without hash verification is **medium**; forgotten Defender
+exclusions, or handing the program to an inexperienced user, are **medium**. The full report with the
+"what would be a sign of real infection" table, the appendices (file indicators, embedded binaries,
+network addresses) and the audit's limitations is in **[SECURITY-AUDIT.en.md](SECURITY-AUDIT.en.md)**.
+
+---
+
+## 20. Building from source, and architecture
 
 **Building** (requires the .NET 9 SDK):
 
@@ -1265,8 +1414,8 @@ dotnet publish ZapretUI/ZapretUI.csproj -c Release -o publish
 
 - .NET 9, `net9.0-windows`, x64, **WPF** plus WinForms (tray only), with **no third-party NuGet
   dependencies** in the shipped application.
-- `-warnaserror` is the gate: the build has to come out at zero warnings, so dead code (an unused
-  private field, say) breaks it.
+- `-warnaserror` is not enabled in the project itself: warnings do not break the build, but they are
+  kept at zero (dead code such as an unused private field is a reason to remove it).
 
 **Architecture** (MVVM, no DI container):
 
@@ -1296,7 +1445,7 @@ dotnet publish ZapretUI/ZapretUI.csproj -c Release -o publish
 
 ---
 
-## 20. Links and credits
+## 21. Links and credits
 
 - [The documentation site](https://asterlike.github.io/zapret2UI/en/) — the same material with search,
   navigation and a line-by-line breakdown of the strategies.
