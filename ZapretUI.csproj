@@ -37,6 +37,13 @@
     <EnableComHosting>false</EnableComHosting>
     <!-- WPF handles DPI via app.manifest; silence the WinForms-only DPI analyzer -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- There are no external NuGet packages at all (only the BCL + WPF/WinForms that ship with .NET),
+         so NuGet's vulnerability audit has nothing to look at — yet it still tries to fetch the
+         nuget.org vulnerability index on every restore and warns NU1900 when that fetch fails (a
+         blocked or flaky nuget.org, common on the networks this app is built for). Disable the audit
+         rather than let an unrelated network hiccup print a warning on every build. Re-enable it if a
+         PackageReference is ever added. -->
+    <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
 
   <ItemGroup>
